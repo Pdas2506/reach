@@ -1,6 +1,11 @@
 # REACH – Intelligent Code Impact Analysis Tool
 
-REACH is a public-ready, multi-language static code impact analysis platform. Visitors can submit any **public GitHub repository URL** (comparing branches or commit SHAs) or **GitHub pull request URL** (including fork PRs) directly in the browser—or run in `local` mode during desktop development—without ever executing analyzed repository code.
+**Live Deployment:** https://reach-impact-analyzer.onrender.com  
+**Status:** Live on Render Free Tier (Docker single-container deployment, CI verified on GitHub Actions)
+
+REACH is a public-ready, multi-language static code impact analysis platform. Visitors can submit any **public GitHub repository URL** (comparing branches or commit SHAs) or **GitHub pull request URL** (including fork PRs) directly at https://reach-impact-analyzer.onrender.com—or run in `local` mode during desktop development—without ever executing analyzed repository code.
+
+> **Render Free-Tier Cold Start Note:** Because REACH is hosted on Render's free web service tier, the container spins down after **15 minutes of inactivity**. The first request after idle may take **30–50 seconds** to wake up before responding normally.
 
 ---
 
@@ -48,9 +53,9 @@ flowchart LR
 
 ## Supported Repositories & Language Capabilities
 
-1. Open the REACH web dashboard.
+1. Open the live dashboard at **https://reach-impact-analyzer.onrender.com** (or run locally).
 2. **Repository Comparison (default in public mode):**
-   - Enter any public GitHub URL (for example `https://github.com/pallets/itsdangerous`, `https://github.com/sindresorhus/is`, or `https://github.com/monojitgoswami69/monojitgoswami69`).
+   - Enter any public GitHub URL (for example `https://github.com/Pdas2506/reach`, `https://github.com/pallets/itsdangerous`, `https://github.com/sindresorhus/is`, or `https://github.com/monojitgoswami69/monojitgoswami69`).
    - Branches, recent commits, repository size, and detected language capabilities load automatically.
    - Choose base and target branches or commit SHAs and click **Analyze Repository**.
 3. **Pull Request Analysis:**
@@ -105,9 +110,13 @@ npm --prefix frontend run dev
 
 ---
 
-## Public Production & Free-Tier Deployment
+## Public Production & Render Free-Tier Deployment
 
-The multi-stage [Dockerfile](./Dockerfile) builds the React bundle and serves it directly through FastAPI (`REACH_MODE=public`, `REACH_SERVE_STATIC=true`) as a non-root user (`reach`), binding automatically to `$PORT` (`8000` default) for platforms like **Render**, **Fly.io**, or **Google Cloud Run**.
+REACH deploys cleanly as a single container via [render.yaml](./render.yaml) (`plan: free`, `runtime: docker`) and [Dockerfile](./Dockerfile), which builds the React bundle (`VITE_API_BASE_URL=""`) and serves both the SPA and FastAPI backend (`REACH_MODE=public`, `REACH_SERVE_STATIC=true`, `REACH_TRUST_PROXY=true`) as a non-root user (`reach`) bound to `$PORT`.
+
+- **Live URL:** https://reach-impact-analyzer.onrender.com (`/health` health check)
+- **Render Free-Tier Behavior:** Services sleep after 15 minutes of inactivity (`30–50s` cold start on the next request) and run inside 512 MB RAM, so [render.yaml](./render.yaml) caps concurrent analyses at `2` and clone size at `100 MB`.
+- **Optional GitHub Token:** Configuring a read-only public `GITHUB_TOKEN` in Render increases REST API quota from `60` to `5,000` req/hr (when exhausted, `/github/repo` falls back automatically to `git ls-remote`).
 
 ```bash
 docker build -t reach:latest .
@@ -148,6 +157,17 @@ Measured against public Python repositories (`ast.parse` only, zero code executi
 | `pallets/itsdangerous` (`7f4dcf8`) | 15 | 116 | 29 | 123 | 105 | 0.9174 | 3.34 | 1.363 |
 | `encode/httpx` (`89599a9`, PR `#3442`) | 60 | 1,134 | 107 | 1,069 | 1,815 | 6.0289 | 6.33 (repo) / 7.96 (PR) | 4.972 |
 | `pallets/flask` (`7203fea`) | 83 | 1,461 | 160 | 1,318 | 799 | 6.8751 | 6.18 | 7.868 |
+
+### Live Render Verification (`v0.2.0` — https://reach-impact-analyzer.onrender.com)
+
+| Target | Mode | HTTP | Time (s) | Observed Result |
+|---|---|---:|---:|---|
+| `/health` & `/config` | Production Health | 200 | 0.48s | `mode: public`, `local_analysis_enabled: false`, security headers active |
+| `Pdas2506/reach` (`main~1 -> main`) | Mixed (`Python` + `JSX` + `JS`) | 200 | 8.89s | `402` nodes, `579` edges, AST + `file_diff_only` |
+| `pallets/itsdangerous` (`7f4dcf8~1 -> 7f4dcf8`) | Python + `RST` | 200 | 3.37s | `3` changed files, `2` affected app fn, `4` static tests |
+| `sindresorhus/is` (`HEAD~5 -> HEAD`) | TypeScript | 200 | 4.57s | `38` changed fn, `6` affected app fn, `2` connected TS tests (`392` nodes / `332` edges) |
+| `monojitgoswami69/monojitgoswami69` (`main~1 -> main`) | Docs/Assets Only | 200 | 4.32s | `45` changed files (`SVG`, `WebP`, `Markdown`, `YAML`) via universal file-level diff |
+| `encode/httpx/pull/3442` | Pull Request | 200 | 16.33s | `2` changed files, `httpx/_transports/default.py::__init__`, `11` connected tests |
 
 ---
 
