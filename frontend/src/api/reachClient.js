@@ -48,6 +48,21 @@ export async function analyzeImpact(payload) {
   return parseJsonResponse(response);
 }
 
+export async function fetchGitHubRepoInfo(repo) {
+  const params = new URLSearchParams({ repo });
+  const response = await fetch(`${API_BASE_URL}/github/repo?${params.toString()}`);
+  return parseJsonResponse(response);
+}
+
+export async function analyzeGitHubRepository(payload) {
+  const response = await fetch(`${API_BASE_URL}/github/analyze-repo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse(response);
+}
+
 export async function fetchGitHubPulls(repo, state = "open") {
   const params = new URLSearchParams({ repo, state });
   const response = await fetch(`${API_BASE_URL}/github/pulls?${params.toString()}`);

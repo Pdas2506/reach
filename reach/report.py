@@ -107,6 +107,48 @@ def generate_markdown_report(report):
         "",
     ])
 
+    language_summary = report.get("language_summary") or {}
+    detected_languages = language_summary.get("detected_languages") or []
+    if detected_languages:
+        lines.append("## Detected Languages & Capabilities")
+        for entry in detected_languages:
+            lang_name = _sanitize_code_span(entry.get("language", "unknown"))
+            file_count = entry.get("file_count", 0)
+            mode = entry.get("analysis_mode", "file_diff_only")
+            mode_label = (
+                "AST + Dependency Graph"
+                if mode == "ast_and_graph"
+                else "File-Level Diff Only"
+            )
+            caps = ", ".join(
+                _sanitize_inline_text(str(cap).replace("_", " "))
+                for cap in entry.get("capabilities", [])
+            )
+            lines.append(
+                f"- **{lang_name}** ({file_count} file(s)) — {mode_label}"
+                + (f": {caps}" if caps else "")
+            )
+        lines.append("")
+
+    changed_file_details = report.get("changed_file_details") or []
+    if changed_file_details:
+        lines.append("## Changed File Details")
+        for detail in changed_file_details:
+            path = _sanitize_code_span(detail.get("file_path", ""))
+            lang = _sanitize_code_span(detail.get("language", "unknown"))
+            status = _sanitize_code_span(detail.get("status", "modified"))
+            mode = (
+                "AST + Graph"
+                if detail.get("analysis_mode") == "ast_and_graph"
+                else "File Diff Only"
+            )
+            added_lines = detail.get("lines_added", 0)
+            deleted_lines = detail.get("lines_deleted", 0)
+            lines.append(
+                f"- `{path}` ({lang}, {status}, {mode}, +{added_lines}/-{deleted_lines})"
+            )
+        lines.append("")
+
     lines.append("## Changed Functions")
     lines.append("### Added")
     lines.extend(_format_bullet_list(added, "None"))
@@ -253,8 +295,16 @@ def generate_review_comment(report):
     lines = ["### REACH Static Impact Review", ""]
     lines.append(
         f"**Changes:** {len(added)} added, {len(modified)} modified, {len(deleted)} deleted function(s) "
-        f"across {len(report.get('changed_files', []))} Python file(s)."
+        f"across {len(report.get('changed_files', []))} file(s)."
     )
+    detected_langs = (report.get("language_summary") or {}).get("detected_languages") or []
+    if detected_langs:
+        lang_summary_text = ", ".join(
+            f"{_sanitize_inline_text(entry['language'])} ({entry['file_count']}, "
+            f"{'AST+Graph' if entry.get('analysis_mode') == 'ast_and_graph' else 'File Diff Only'})"
+            for entry in detected_langs[:6]
+        )
+        lines.append(f"**Languages:** {lang_summary_text}")
     lines.append(
         f"**Downstream Impact:** {len(affected_app)} application function(s), "
         f"{len(affected_routes)} route(s), {len(affected_jobs)} unique background job(s)."

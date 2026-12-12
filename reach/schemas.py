@@ -1,9 +1,12 @@
 """Pydantic request and response schemas for the REACH FastAPI backend."""
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from reach.git_diff import validate_git_ref
-from reach.github_client import parse_repo_slug
+from reach.github_client import (
+    parse_github_pr_url,
+    parse_github_repo_url,
+)
 
 
 class HealthResponse(BaseModel):
@@ -20,6 +23,10 @@ class RuntimeConfigResponse(BaseModel):
     mode: str = Field(default="local", examples=["local"])
     local_analysis_enabled: bool = Field(default=True)
     demo_repo_available: bool = Field(default=False)
+    max_repo_files: int = Field(default=500)
+    max_file_bytes: int = Field(default=1_048_576)
+    rate_limit_per_minute: int = Field(default=0)
+    demo_target: dict | None = Field(default=None)
 
 
 class AnalyzeRequest(BaseModel):
@@ -210,26 +217,130 @@ class GitHubPullRequestsResponse(BaseModel):
     pull_requests: list[PullRequestSummarySchema]
 
 
-class GitHubAnalyzeRequest(BaseModel):
-    """Request body for analyzing a GitHub Pull Request."""
+class ChangedFileDetailSchema(BaseModel):
+    """Per-file change metadata including detected language and analysis depth."""
+
+    file_path: str
+    status: str
+    language: str
+    analysis_mode: str
+    lines_added: int = 0
+    lines_deleted: int = 0
+
+
+class LanguageEntrySchema(BaseModel):
+    """Language/file-type statistics and capabilities detected at target revision."""
+
+    language: str
+    file_count: int
+    analysis_mode: str
+    capabilities: list[str] = Field(default_factory=list)
+
+
+class LanguageSummarySchema(BaseModel):
+    """Repository-wide language detection and capability summary."""
+
+    total_files: int = 0
+    file_counts_by_language: dict[str, int] = Field(default_factory=dict)
+    detected_languages: list[LanguageEntrySchema] = Field(default_factory=list)
+    supported_languages: list[str] = Field(default_factory=list)
+    unsupported_languages: list[str] = Field(default_factory=list)
+    language_capabilities: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class GitHubRepoInfoResponse(BaseModel):
+    """Validated public GitHub repository metadata, branches, and recent commits."""
+
+    repo: str
+    html_url: str
+    default_branch: str
+    description: str = ""
+    primary_language: str | None = None
+    languages: dict[str, int] = Field(default_factory=dict)
+    supported_languages: list[str] = Field(default_factory=list)
+    language_capabilities: dict[str, list[str]] = Field(default_factory=dict)
+    size_kb: int = 0
+    is_private: bool = False
+    python_detected: bool = True
+    branches: list[str] = Field(default_factory=list)
+    recent_commits: list[CommitInfoSchema] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class GitHubRepoAnalyzeRequest(BaseModel):
+    """Request body for comparing branches or commits on a public GitHub repository."""
 
     repo: str = Field(
         ...,
-        description="GitHub repository in 'owner/repo' format.",
+        description="Public GitHub repository URL or 'owner/repo' slug.",
+        examples=["https://github.com/pallets/itsdangerous"],
+    )
+    base_ref: str = Field(
+        default="HEAD~1",
+        description="Base branch, tag, or commit SHA.",
+        examples=["7f4dcf8~1"],
+    )
+    target_ref: str = Field(
+        default="HEAD",
+        description="Target branch, tag, or commit SHA.",
+        examples=["7f4dcf8"],
+    )
+
+    @field_validator("repo")
+    @classmethod
+    def check_repo_url(cls, value):
+        owner, repo_name = parse_github_repo_url(value)
+        return f"{owner}/{repo_name}"
+
+    @field_validator("base_ref")
+    @classmethod
+    def check_base_ref(cls, value):
+        return validate_git_ref(value)
+
+    @field_validator("target_ref")
+    @classmethod
+    def check_target_ref(cls, value):
+        return validate_git_ref(value)
+
+
+class GitHubAnalyzeRequest(BaseModel):
+    """Request body for analyzing a GitHub Pull Request via URL or repo + number."""
+
+    pr_url: str | None = Field(
+        default=None,
+        description="Full GitHub Pull Request URL (https://github.com/owner/repo/pull/123).",
+        examples=["https://github.com/encode/httpx/pull/3442"],
+    )
+    repo: str | None = Field(
+        default=None,
+        description="GitHub repository URL or 'owner/repo' format.",
         examples=["octocat/hello-world"],
     )
-    pr_number: int = Field(
-        ...,
+    pr_number: int | None = Field(
+        default=None,
         ge=1,
         description="Pull request number to analyze.",
         examples=[1],
     )
 
-    @field_validator("repo")
-    @classmethod
-    def check_repo_slug(cls, value):
-        owner, repo_name = parse_repo_slug(value)
-        return f"{owner}/{repo_name}"
+    @model_validator(mode="after")
+    def validate_pr_target(self):
+        if self.pr_url and self.pr_url.strip():
+            owner, repo_name, parsed_pr_number = parse_github_pr_url(self.pr_url.strip())
+            self.repo = f"{owner}/{repo_name}"
+            self.pr_number = parsed_pr_number
+            self.pr_url = f"https://github.com/{owner}/{repo_name}/pull/{parsed_pr_number}"
+            return self
+
+        if not self.repo or not self.repo.strip():
+            raise ValueError(
+                "Provide a valid GitHub Pull Request URL or repository + PR number."
+            )
+        owner, repo_name = parse_github_repo_url(self.repo.strip())
+        self.repo = f"{owner}/{repo_name}"
+        if self.pr_number is None or self.pr_number < 1:
+            raise ValueError("Pull request number must be a positive integer.")
+        return self
 
 
 class AnalyzeResponse(BaseModel):
@@ -241,6 +352,8 @@ class AnalyzeResponse(BaseModel):
     target_ref: str | None
     pull_request: PullRequestSummarySchema | None = None
     changed_files: list[str]
+    changed_file_details: list[ChangedFileDetailSchema] = Field(default_factory=list)
+    language_summary: LanguageSummarySchema = Field(default_factory=LanguageSummarySchema)
     changed_functions: ChangedFunctionsSchema
     changed_classes: ChangedFunctionsSchema = Field(
         default_factory=lambda: ChangedFunctionsSchema(added=[], modified=[], deleted=[])

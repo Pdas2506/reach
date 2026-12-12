@@ -123,3 +123,33 @@ def get_trust_proxy():
 def get_serve_static():
     """Whether FastAPI should serve the built React bundle from frontend/dist."""
     return _parse_bool_env("REACH_SERVE_STATIC", default=False)
+
+
+def get_max_repo_size_kb():
+    """Maximum GitHub repository size in KB permitted for remote cloning."""
+    return _parse_int_env("REACH_MAX_REPO_SIZE_KB", 150_000, minimum=1024)
+
+
+def get_max_clone_bytes():
+    """Maximum disk size in bytes permitted for an isolated temporary clone."""
+    return _parse_int_env("REACH_MAX_CLONE_BYTES", 150 * 1024 * 1024, minimum=1_048_576)
+
+
+def get_clone_timeout_seconds():
+    """Maximum runtime in seconds for remote Git clone/fetch operations."""
+    return _parse_float_env("REACH_CLONE_TIMEOUT_SECONDS", 45.0, minimum=2.0)
+
+
+def get_analysis_timeout_seconds():
+    """Maximum end-to-end runtime in seconds for a single remote impact analysis."""
+    return _parse_float_env("REACH_ANALYSIS_TIMEOUT_SECONDS", 60.0, minimum=5.0)
+
+
+def get_max_concurrent_analyses():
+    """Maximum simultaneous remote repository analyses allowed per worker."""
+    return _parse_int_env("REACH_MAX_CONCURRENT_ANALYSES", 4, minimum=1)
+
+
+def get_clone_depth():
+    """Default shallow commit depth for remote Git repository clones."""
+    return _parse_int_env("REACH_REMOTE_CLONE_DEPTH", 50, minimum=2)

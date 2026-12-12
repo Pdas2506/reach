@@ -97,3 +97,29 @@ Even after the fixes above, manual inspection identified real static-analysis li
 - **Backend (`.\.venv\Scripts\python.exe -m pytest -v`):** `55` passed, `0` failed (`11.80s`)
 - **Frontend (`npm --prefix frontend test`):** `3` passed, `0` failed (`3.52s`)
 - **Frontend Build (`npm --prefix frontend run build`):** Built cleanly (`36` modules transformed, `856ms`)
+
+---
+
+## 9. Live Public-Platform Verification (`feature/public-repository-analysis`)
+
+Measured end-to-end through `FastAPI` in `REACH_MODE=public` (`POST /github/analyze-repo` and `POST /github/analyze`, including hardened `--no-checkout` isolated cloning, AST parsing, impact analysis, and temp cleanup):
+
+| Public Target | Endpoint | HTTP | Total Time (s) | Key Observed Result |
+|---|---|---:|---:|---|
+| `https://github.com/pallets/itsdangerous` (`7f4dcf8~1` -> `7f4dcf8`) | `/github/analyze-repo` | 200 | 3.34s | `2` changed fn, `3` changed classes, `2` app fn, `4` static tests |
+| `https://github.com/encode/httpx` (`89599a9~1` -> `89599a9`) | `/github/analyze-repo` | 200 | 6.33s | `1` changed fn, `1` app fn, `11` static tests |
+| `https://github.com/pallets/flask` (`7203fea~1` -> `7203fea`) | `/github/analyze-repo` | 200 | 6.18s | `1` changed fn, `1` changed class, `4` app fn, `45` static tests |
+| `https://github.com/encode/httpx/pull/3442` | `/github/analyze` | 200 | 7.96s | `1` changed fn, `1` app fn, `11` static tests |
+
+---
+
+## 10. Multi-Language & Universal Diff Validation (`feature/public-repository-analysis`)
+
+Verified live via FastAPI `TestClient` (`REACH_MODE=public`) after adding the modular `reach/languages/` adapters (Python `ast` + Tree-sitter JS/JSX/TS/TSX/Java + universal file-level diffs):
+
+| Public Target | Revisions | HTTP | Detected Languages & Capabilities | Verified Output |
+|---|---|---:|---|---|
+| `https://github.com/monojitgoswami69/monojitgoswami69` | `main~1` -> `main` | 200 | `SVG` (20), `WebP` (2), `Markdown` (1), `YAML` (1) — all `file_diff_only` | `45` changed files (Markdown, SVG, WebP, PNG, JPG, GIF binaries) with per-file `+/-` stats and zero false AST errors |
+| `https://github.com/sindresorhus/is` | `HEAD~5` -> `HEAD` | 200 | `TypeScript` (5 `ast_and_graph`), plus `Markdown`, `JSON`, `YAML`, `GIF`, `Text` | `7` changed files, `392` graph nodes / `332` edges, modified/added TS symbols (`isOneOf`, `createAssertNot`), affected `assertAll`/`isAll`, and `2` connected TS tests (`test_is_propertykey`, `test_is_type`) |
+| `https://github.com/Pdas2506/reach` | `v0.1.0` -> `v0.1.1` | 200 | `Python` (22) & `JSX`/`JS` (14) `ast_and_graph`, plus config/docs | `2` non-AST config changes (`.github/workflows/ci.yml`, `pytest.ini`) reported via `file_diff_only` with `0` false import heuristics |
+| `https://github.com/pallets/itsdangerous` | `7f4dcf8~1` -> `7f4dcf8` | 200 | `Python` (15 `ast_and_graph`), `RST` (12), `YAML` (7), etc. | Changed `_lazy_sha1` + `CHANGES.rst` (`RST`, `file_diff_only`), `2` affected app functions, `4` static tests |

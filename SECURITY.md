@@ -1,53 +1,47 @@
 # Security Policy & Threat Model
 
-REACH inspects third-party and local Python repositories. Because analyzed repositories may be untrusted (for example, external public GitHub Pull Requests), REACH is architected around strict non-execution, strict boundary validation, and explicit mode separation.
+REACH accepts public GitHub repository URLs and pull request URLs from untrusted internet users. Every stage of ingestion, parsing, and rendering enforces strict isolation and resource bounds.
 
 ---
 
-## 1. Core Security Guarantees
+## 1. Core Security Boundaries
 
-1. **Zero Untrusted Code Execution:**
-   - REACH exclusively parses source files into syntax trees using Python's built-in `ast.parse()`.
-   - Analyzed repository files are **never** imported, executed, evaluated (`eval`/`exec`/`compile(..., exec)`), or run via `pytest` or project build hooks.
-2. **Local vs. Public Filesystem Isolation (`REACH_MODE`):**
-   - **`local` mode:** Restricts Git access to explicitly permitted roots (`REACH_ALLOWED_ROOTS`, defaulting to the working directory) using resolved `Path.is_relative_to()` checks. Symlink escapes pointing outside repository roots are ignored during `.py` discovery (`find_python_files` and `discover_git_repositories`).
-   - **`public` mode:** Disables arbitrary local filesystem browsing, branch listing, and repository analysis (`HTTP 403`). If a curated demo repository is explicitly configured via `REACH_PUBLIC_DEMO_REPO`, only the masked logical alias `demo://reach-demo` is accepted and returned—server host paths are never exposed in responses or error messages.
-3. **Git Command & Reference Hardening (`reach/git_diff.py`):**
-   - Never uses `shell=True`. Commands are passed as argument lists with `--` argument terminators after refs.
-   - `validate_git_ref()` rejects leading `-` (Git flag injection), `..`, `@{`, `//`, `.lock` suffixes, control characters, and refs exceeding 256 characters.
-   - `sanitize_relative_repo_path()` rejects absolute paths, drive letters (`C:`), `..` traversal, leading `-`, and control characters before building `git show` or GitHub file URLs.
-   - Subprocesses run non-interactively (`GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=""`, `-c protocol.ext.allow=never`) with bounded execution timeout (`REACH_GIT_TIMEOUT_SECONDS=20`) and bounded stdout size (`REACH_MAX_GIT_OUTPUT_BYTES=16 MB`).
-4. **SSRF & Archive / Resource-Exhaustion Defenses (`reach/github_client.py`, `reach/analyzer.py`):**
-   - Repository slugs must match `owner/repo` (`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`).
-   - Redirects when fetching GitHub snapshot archives use `follow_redirects=False` with a strict HTTPS host allowlist (`github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`). API `Authorization` headers are dropped before following redirects to download hosts.
-   - Archive extraction enforces compressed size caps (`25 MB`), cumulative uncompressed size caps (`25 MB`) against zip bombs, per-file byte limits (`REACH_MAX_FILE_BYTES=1 MB`), zip symlink skipping (`0o120000`), repository Python file caps (`150` on GitHub, `REACH_MAX_REPO_FILES=500` locally), and `RecursionError` handling on deeply nested ASTs.
-5. **Credential Hygiene & Error Sanitization:**
-   - GitHub tokens (`GITHUB_TOKEN`) are read exclusively from environment variables, never hardcoded, never committed, and omitted from exception messages and API responses.
-   - Public deployments sanitize filesystem paths from HTTP error responses (`_sanitize_error_detail`).
-6. **API Abuse & Browser Protections (`reach/api.py`, `reach/report.py`, `frontend/`):**
-   - Configurable CORS allowlist (`REACH_CORS_ORIGINS`, rejecting `*`).
-   - Per-IP sliding-window rate limiter on analysis, branch, and GitHub endpoints (`REACH_RATE_LIMIT_PER_MINUTE=60` default in `public` mode), trusting `X-Forwarded-For` only when `REACH_TRUST_PROXY=true`.
-   - Security response headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`).
-   - Markdown output (`reach/report.py`) neutralizes raw HTML tags and strips control/newline characters in untrusted titles/routes; React's JSX Markdown preview escapes all rendered text without `dangerouslySetInnerHTML` or clickable untrusted links.
+1. **Zero Code or Dependency Execution:**
+   - Analyzed repositories are parsed strictly via static AST parsers (`ast.parse()` for Python and in-memory Tree-sitter grammars for JS/JSX/TS/TSX/Java); unsupported formats are summarized solely via Git diff headers without parsing untrusted file payloads as code.
+   - Repository modules are **never** imported (`importlib`), executed (`exec`/`eval`), installed (`pip install`, `npm install`, `mvn`), or run via test runners (`pytest`, `vitest`).
+2. **Strict GitHub URL Allowlisting & SSRF Prevention (`reach/github_client.py`):**
+   - `parse_github_repo_url()` and `parse_github_pr_url()` permit only canonical `https://github.com/owner/repo` / `/pull/<id>` inputs.
+   - Rejects non-HTTPS schemes (`http://`, `file://`, `ssh://`, `git://`, `javascript:`), non-`github.com` hostnames (`127.0.0.1`, `169.254.169.254`, internal hosts), custom ports, embedded credentials (`user:pass@`), query strings, fragments, and `..` segments.
+   - Git clone commands construct canonical `https://github.com/{owner}/{repo}.git` URLs exclusively from validated slugs.
+   - Archive fallback fetches disable open redirects (`follow_redirects=False`) with an explicit HTTPS allowlist (`github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`) and drop `Authorization` headers across redirects.
+3. **Hardened Remote Git Isolation (`reach/remote_git.py`):**
+   - Uses `--no-checkout --no-tags --filter=blob:limit=...` so untrusted files, `.gitattributes` smudge filters, and symlinks are never materialized onto disk.
+   - Explicitly overrides Git configuration per command: `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=""`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=os.devnull`, `-c protocol.allow=never`, `-c protocol.https.allow=always`, `-c core.hooksPath=os.devnull`, `-c core.fsmonitor=false`, `-c core.symlinks=false`, `-c submodule.recurse=false`, `-c filter.lfs.smudge=`, `-c filter.lfs.process=`, and `-c transfer.fsckObjects=true`.
+   - Every analysis runs in a dedicated `TemporaryDirectory` (`isolated_temp_dir`) cleaned up deterministically in `try/finally` (including clearing Windows read-only packfile attributes) on both success and failure—preventing cross-user data leakage or disk exhaustion.
+4. **Public-Mode Host Filesystem Isolation (`reach/security.py`, `reach/api.py`):**
+   - When `REACH_MODE=public`, local filesystem discovery returns `[]` (or masked `demo://reach-demo` when `REACH_PUBLIC_DEMO_REPO` is mounted), arbitrary `/analyze` and `/branches` paths return `HTTP 403`, and host paths are scrubbed from error responses (`_sanitize_error_detail`).
+   - In `local` mode, `validate_repo_path()` enforces `REACH_ALLOWED_ROOTS` and `find_python_files()` ignores symlink escapes pointing outside repository boundaries.
+5. **Resource, Concurrency, and Abuse Limits (`reach/config.py`, `reach/api.py`):**
+   - `REACH_MAX_REPO_SIZE_KB` (`150000` KB) & `REACH_MAX_CLONE_BYTES` (`150 MB`) bound downloaded repository sizes.
+   - `REACH_MAX_REPO_FILES` (`500` files) & `REACH_MAX_FILE_BYTES` (`1 MB`) + `ast.parse` `RecursionError` catching bound memory and CPU consumption.
+   - `REACH_CLONE_TIMEOUT_SECONDS` (`45s`), `REACH_ANALYSIS_TIMEOUT_SECONDS` (`60s`), and `REACH_GIT_TIMEOUT_SECONDS` (`20s`) bound worst-case latency.
+   - `REACH_MAX_CONCURRENT_ANALYSES` (`4` bounded semaphore slots) prevents concurrent users from exhausting container memory (`HTTP 503` + `Retry-After: 5`).
+   - Per-IP sliding-window rate limiter (`REACH_RATE_LIMIT_PER_MINUTE=60` in `public` mode) guards against abusive bursts, trusting `X-Forwarded-For` only when `REACH_TRUST_PROXY=true`.
+6. **Credential Hygiene & XSS/Markdown Defenses:**
+   - Visitor GitHub tokens are **never** requested or accepted. Any optional server-side `GITHUB_TOKEN` comes solely from environment variables and is omitted from exceptions and responses.
+   - `reach/report.py` strips control/newline characters and neutralizes raw HTML tags (`<script>`, `<img>`, etc.); React renders Markdown strictly through JSX without `dangerouslySetInnerHTML` or clickable untrusted links.
+   - Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy`.
 
 ---
 
-## 2. Deployment Security Checklist
+## 2. Known Security Limitations (Honest Assessment)
 
-Before exposing REACH on a public URL:
-
-- Set `REACH_MODE=public`.
-- Keep `REACH_ALLOWED_ROOTS` unset and leave `REACH_PUBLIC_DEMO_REPO` unset unless mounting a curated read-only demo repo.
-- Set `REACH_CORS_ORIGINS` strictly to your deployed domain(s) (or empty/same-origin when `REACH_SERVE_STATIC=true`).
-- Enable `REACH_TRUST_PROXY=true` only behind a reverse proxy (Fly.io, Render, Cloud Run, Nginx) that overwrites `X-Forwarded-For`, and keep `REACH_RATE_LIMIT_PER_MINUTE` enabled (single worker unless backed by a shared rate-limit store).
-- Provide `GITHUB_TOKEN` only via platform secrets, scoped minimally (public-repo read-only or fine-grained read access if needed).
+- **In-Memory Rate Limiter & Semaphore:** Concurrency slots and per-IP rate limits live in process memory, requiring single-worker deployment (`--workers 1`) unless backed by an external Redis store across replicas.
+- **No Linux Container/cgroup Sandboxing Per Git Child:** Git runs as the unprivileged non-root container user with strict config flags, `--no-checkout`, timeouts, and size checks rather than per-subprocess `seccomp`/`rlimit` namespaces; hosting platforms provide the outer container sandbox.
+- **Public-Only GitHub API Limits Without Token:** Unauthenticated servers share GitHub's 60 req/hr IP quota for REST metadata (while `git clone` and `git ls-remote` continue working without REST API quota); configure a minimal read-only `GITHUB_TOKEN` on hosted servers for reliable branch/PR metadata loading.
 
 ---
 
 ## 3. Reporting a Vulnerability
 
-If you discover a security vulnerability in REACH:
-
-1. **Do not** open a public GitHub issue with exploit details.
-2. Share a minimal proof-of-concept privately with the repository maintainer via GitHub Private Vulnerability Reporting (Security Advisories) or direct contact.
-3. Include affected module/endpoint, reproduction steps, and potential impact so a fix and regression test can be released promptly.
+Please report security issues privately via GitHub Security Advisories rather than opening a public issue with exploit details.
