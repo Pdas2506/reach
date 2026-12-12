@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: reach-impact-analyzer
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: REACH_MODE
+        value: public
+      - key: REACH_SERVE_STATIC
+        value: "true"
+      - key: REACH_TRUST_PROXY
+        value: "true"
+      - key: REACH_RATE_LIMIT_PER_MINUTE
+        value: "60"
+      - key: REACH_MAX_CONCURRENT_ANALYSES
+        value: "2"
+      - key: REACH_MAX_REPO_SIZE_KB
+        value: "100000"
+      - key: REACH_MAX_CLONE_BYTES
+        value: "104857600"
+      - key: REACH_MAX_FILE_BYTES
+        value: "1048576"
+      - key: REACH_MAX_REPO_FILES
+        value: "500"
+      - key: REACH_CLONE_TIMEOUT_SECONDS
+        value: "45"
+      - key: REACH_ANALYSIS_TIMEOUT_SECONDS
+        value: "60"
+      - key: REACH_GIT_TIMEOUT_SECONDS
+        value: "20"
+      - key: REACH_CORS_ORIGINS
+        value: "http://localhost:5173,http://127.0.0.1:5173"
+      - key: GITHUB_TOKEN
+        sync: false
