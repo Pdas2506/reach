@@ -193,7 +193,7 @@ export default function App() {
   const runLocalAnalysis = async (targetRepo, base, target) => {
     setLoading(true);
     setLoadingStage(
-      "Parsing Python AST, building dependency graph, and tracing impact across revisions..."
+      "Detecting repository languages, parsing ASTs, building dependency graph, and computing diff impact..."
     );
     setError("");
     try {
@@ -381,7 +381,7 @@ export default function App() {
             <span className="spinner" aria-hidden="true" />
             <span>
               {loadingStage ||
-                "Parsing Python AST, building dependency graph, and tracing impact across revisions..."}
+                "Detecting repository languages, parsing ASTs, building dependency graph, and computing diff impact..."}
             </span>
           </div>
         )}
@@ -390,8 +390,10 @@ export default function App() {
           <section className="panel empty-panel">
             <h3>Ready to Analyze</h3>
             <p className="muted">
-              Paste any public Python GitHub repository URL or pull request URL above to compare
-              branches, commit SHAs, or pull requests without installing anything locally.
+              Paste any public GitHub repository URL or pull request URL above to compare
+              branches, commit SHAs, or pull requests without installing anything locally. Supports
+              Python, JavaScript/JSX, TypeScript/TSX, and Java dependency graphs, plus universal
+              file-level diff analysis for any repository.
             </p>
           </section>
         )}

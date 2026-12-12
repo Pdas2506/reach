@@ -18,6 +18,13 @@ from reach.config import (
     get_max_git_output_bytes,
     get_max_repo_python_files,
 )
+from reach.languages import (
+    analyze_source_for_file,
+    detect_file_language,
+    extract_classes_for_file,
+    extract_functions_for_file,
+    is_ast_supported_file,
+)
 from reach.security import sanitize_relative_repo_path
 
 HUNK_HEADER_PATTERN = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -131,38 +138,68 @@ def parse_patch_hunks(patch_text):
     return {"old_lines": old_lines, "new_lines": new_lines}
 
 
-def parse_diff(diff_text):
-    """Parse unified diff text into changed Python files and line numbers."""
+def parse_diff_all_files(diff_text):
+    """Parse unified diff text into changed files of any type, including binary files."""
     changed_files = []
     current_file = None
+    header_old_path = None
+    header_new_path = None
     old_path = None
+    seen_paths = set()
+
+    def _register_file(file_path, status, is_binary=False):
+        if not file_path or file_path in seen_paths:
+            return None
+        seen_paths.add(file_path)
+        entry = {
+            "file_path": file_path,
+            "status": status,
+            "old_lines": [],
+            "new_lines": [],
+            "is_binary": is_binary,
+        }
+        changed_files.append(entry)
+        return entry
 
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             current_file = None
             old_path = None
+            header_old_path = None
+            header_new_path = None
+            # Extract fallback paths from `diff --git a/<p> b/<p>`
+            tokens = line[len("diff --git "):].split(" b/", 1)
+            if len(tokens) == 2:
+                header_old_path = _strip_diff_prefix(tokens[0].strip())
+                header_new_path = tokens[1].strip()
+        elif line.startswith("new file mode "):
+            old_path = None
+        elif line.startswith("deleted file mode "):
+            header_new_path = "/dev/null"
+        elif line.startswith("Binary files ") and line.endswith(" differ"):
+            body = line[len("Binary files "):-len(" differ")]
+            if " and " in body:
+                left, right = body.split(" and ", 1)
+                left_clean = None if left.strip() == "/dev/null" else _strip_diff_prefix(left.strip())
+                right_clean = None if right.strip() == "/dev/null" else _strip_diff_prefix(right.strip())
+                if right_clean is None:
+                    _register_file(left_clean or header_old_path, "deleted", is_binary=True)
+                elif left_clean is None:
+                    _register_file(right_clean or header_new_path, "added", is_binary=True)
+                else:
+                    _register_file(right_clean, "modified", is_binary=True)
         elif line.startswith("--- "):
             raw_old = line[4:].strip()
             old_path = None if raw_old == "/dev/null" else _strip_diff_prefix(raw_old)
         elif line.startswith("+++ "):
             raw_new = line[4:].strip()
             if raw_new == "/dev/null":
-                file_path = old_path
+                file_path = old_path or header_old_path
                 status = "deleted"
             else:
                 file_path = _strip_diff_prefix(raw_new)
                 status = "added" if old_path is None else "modified"
-
-            if file_path and file_path.endswith(".py"):
-                current_file = {
-                    "file_path": file_path,
-                    "status": status,
-                    "old_lines": [],
-                    "new_lines": [],
-                }
-                changed_files.append(current_file)
-            else:
-                current_file = None
+            current_file = _register_file(file_path, status, is_binary=False)
         elif line.startswith("@@ ") and current_file is not None:
             _extract_hunk_lines(
                 line,
@@ -171,6 +208,20 @@ def parse_diff(diff_text):
             )
 
     return changed_files
+
+
+def parse_diff(diff_text):
+    """Parse unified diff text into changed Python files and line numbers."""
+    return [
+        {
+            "file_path": item["file_path"],
+            "status": item["status"],
+            "old_lines": item["old_lines"],
+            "new_lines": item["new_lines"],
+        }
+        for item in parse_diff_all_files(diff_text)
+        if item["file_path"].endswith(".py")
+    ]
 
 
 def get_file_at_commit(repo_path, ref, file_path):
@@ -217,17 +268,17 @@ def _classify_named_blocks(old_items, new_items, old_lines, new_lines):
     }
 
 
-def classify_file_functions(old_code, new_code, old_lines, new_lines):
+def classify_file_functions(old_code, new_code, old_lines, new_lines, file_path="file.py"):
     """Identify added, modified, and deleted functions in one changed file."""
-    old_functions = extract_functions(old_code) if old_code else []
-    new_functions = extract_functions(new_code) if new_code else []
+    old_functions = extract_functions_for_file(file_path, old_code) if old_code else []
+    new_functions = extract_functions_for_file(file_path, new_code) if new_code else []
     return _classify_named_blocks(old_functions, new_functions, old_lines, new_lines)
 
 
-def classify_file_classes(old_code, new_code, old_lines, new_lines):
+def classify_file_classes(old_code, new_code, old_lines, new_lines, file_path="file.py"):
     """Identify added, modified, and deleted classes in one changed file."""
-    old_classes = extract_classes(old_code) if old_code else []
-    new_classes = extract_classes(new_code) if new_code else []
+    old_classes = extract_classes_for_file(file_path, old_code) if old_code else []
+    new_classes = extract_classes_for_file(file_path, new_code) if new_code else []
     return _classify_named_blocks(old_classes, new_classes, old_lines, new_lines)
 
 
@@ -238,10 +289,19 @@ def _read_target_file(repo_path, target_ref, file_path):
     return get_file_at_commit(repo_path, target_ref, file_path)
 
 
-def detect_changed_functions(repo_path, base_ref, target_ref="HEAD"):
-    """Find added, modified, and deleted functions and classes between two Git refs."""
+def _read_target_file_universal(repo_path, target_ref, file_path):
+    """Read a source file cleanly from target_ref or disk."""
+    if target_ref is None:
+        return read_python_file(Path(repo_path) / file_path)
+    return get_file_at_commit(repo_path, target_ref, file_path)
+
+
+def detect_changed_symbols(repo_path, base_ref, target_ref="HEAD", python_only=False):
+    """Find changed files (all languages) plus added/modified/deleted AST symbols."""
     diff_text = get_git_diff(repo_path, base_ref, target_ref)
-    changed_files = parse_diff(diff_text)
+    changed_files = (
+        parse_diff(diff_text) if python_only else parse_diff_all_files(diff_text)
+    )
 
     added = []
     modified = []
@@ -249,31 +309,55 @@ def detect_changed_functions(repo_path, base_ref, target_ref="HEAD"):
     added_classes = []
     modified_classes = []
     deleted_classes = []
+    changed_file_details = []
 
     for file_change in changed_files:
         file_path = file_change["file_path"]
         status = file_change["status"]
+        is_binary = bool(file_change.get("is_binary"))
+        language = detect_file_language(file_path)
+        ast_supported = (not is_binary) and is_ast_supported_file(file_path)
 
-        old_code = ""
-        if status != "added":
-            old_code = get_file_at_commit(repo_path, base_ref, file_path)
+        changed_file_details.append({
+            "file_path": file_path,
+            "status": status,
+            "language": language,
+            "analysis_mode": "ast_and_graph" if ast_supported else "file_diff_only",
+            "lines_added": len(file_change.get("new_lines", [])),
+            "lines_deleted": len(file_change.get("old_lines", [])),
+        })
 
-        new_code = ""
-        if status != "deleted":
-            new_code = _read_target_file(repo_path, target_ref, file_path)
+        if not ast_supported:
+            continue
 
-        result = classify_file_functions(
-            old_code,
-            new_code,
-            file_change["old_lines"],
-            file_change["new_lines"],
-        )
-        class_result = classify_file_classes(
-            old_code,
-            new_code,
-            file_change["old_lines"],
-            file_change["new_lines"],
-        )
+        try:
+            old_code = ""
+            if status != "added":
+                old_code = get_file_at_commit(repo_path, base_ref, file_path)
+
+            new_code = ""
+            if status != "deleted":
+                new_code = _read_target_file_universal(repo_path, target_ref, file_path)
+
+            result = classify_file_functions(
+                old_code,
+                new_code,
+                file_change["old_lines"],
+                file_change["new_lines"],
+                file_path=file_path,
+            )
+            class_result = classify_file_classes(
+                old_code,
+                new_code,
+                file_change["old_lines"],
+                file_change["new_lines"],
+                file_path=file_path,
+            )
+        except ValueError:
+            if file_path.endswith(".py"):
+                raise
+            # Degrade gracefully to file-level diff if a non-Python AST blob exceeds size limit.
+            continue
 
         for name in result["added"]:
             added.append(f"{file_path}::{name}")
@@ -291,6 +375,7 @@ def detect_changed_functions(repo_path, base_ref, target_ref="HEAD"):
 
     return {
         "changed_files": changed_files,
+        "changed_file_details": changed_file_details,
         "added": sorted(added),
         "modified": sorted(modified),
         "deleted": sorted(deleted),
@@ -300,6 +385,11 @@ def detect_changed_functions(repo_path, base_ref, target_ref="HEAD"):
             "deleted": sorted(deleted_classes),
         },
     }
+
+
+def detect_changed_functions(repo_path, base_ref, target_ref="HEAD"):
+    """Backward-compatible wrapper returning Python/AST changed functions and classes."""
+    return detect_changed_symbols(repo_path, base_ref, target_ref, python_only=True)
 
 
 def map_changes_to_graph(changed_functions, graph):
@@ -339,16 +429,16 @@ def list_recent_commits(repo_path, limit=10):
     return commits
 
 
-def list_python_files_at_ref(repo_path, ref):
-    """List all .py files in a Git repository at a specific commit or branch."""
+def list_repo_files_at_ref(repo_path, ref):
+    """List all non-ignored tracked files in a Git repository at a specific revision."""
     safe_ref = validate_git_ref(ref)
     output = run_git_command(
         repo_path, ["ls-tree", "-r", "--name-only", safe_ref, "--"]
     )
-    python_files = []
+    files = []
     for line in sorted(output.splitlines()):
         rel_path = line.strip()
-        if not rel_path or not rel_path.endswith(".py"):
+        if not rel_path:
             continue
         try:
             safe_rel_path = sanitize_relative_repo_path(rel_path)
@@ -357,26 +447,27 @@ def list_python_files_at_ref(repo_path, ref):
         parts = PurePosixPath(safe_rel_path).parts
         if any(part in IGNORED_DIRS for part in parts):
             continue
-        python_files.append(safe_rel_path)
-    return python_files
+        files.append(safe_rel_path)
+    return files
 
 
-def analyze_repository_at_ref(repo_path, ref):
-    """Analyze every Python file at a specific Git revision without reading working tree."""
-    safe_ref = validate_git_ref(ref)
-    py_files = list_python_files_at_ref(repo_path, safe_ref)
-    if not py_files:
+def list_python_files_at_ref(repo_path, ref):
+    """List all .py files in a Git repository at a specific commit or branch."""
+    return [fp for fp in list_repo_files_at_ref(repo_path, ref) if fp.endswith(".py")]
+
+
+def list_supported_source_files_at_ref(repo_path, ref):
+    """List all AST-supported source files at a specific Git revision."""
+    return [fp for fp in list_repo_files_at_ref(repo_path, ref) if is_ast_supported_file(fp)]
+
+
+def _analyze_blobs_at_ref(repo_path, safe_ref, files, parse_fn):
+    """Read and parse repository blobs at safe_ref via bounded git cat-file --batch."""
+    if not files:
         return {}
 
-    max_files = get_max_repo_python_files()
-    if len(py_files) > max_files:
-        raise ValueError(
-            f"Repository at revision '{safe_ref}' contains {len(py_files)} Python files, "
-            f"exceeding the {max_files}-file safety limit."
-        )
-
     path = Path(repo_path)
-    stdin_payload = "\n".join(f"{safe_ref}:{fp}" for fp in py_files) + "\n"
+    stdin_payload = "\n".join(f"{safe_ref}:{fp}" for fp in files) + "\n"
     timeout = get_git_timeout_seconds()
     try:
         proc = subprocess.run(
@@ -401,7 +492,7 @@ def analyze_repository_at_ref(repo_path, ref):
 
     offset = 0
     repo_analyses = {}
-    for file_path in py_files:
+    for file_path in files:
         newline_idx = raw.find(b"\n", offset)
         if newline_idx == -1:
             break
@@ -416,12 +507,42 @@ def analyze_repository_at_ref(repo_path, ref):
         content_bytes = raw[offset : offset + size]
         offset += size + 1
         if size > max_file_bytes:
-            raise ValueError(
-                f"Python file '{file_path}' exceeds maximum allowed size ({max_file_bytes} bytes)."
-            )
+            if file_path.endswith(".py"):
+                raise ValueError(
+                    f"Python file '{file_path}' exceeds maximum allowed size ({max_file_bytes} bytes)."
+                )
+            continue
         source_code = content_bytes.decode("utf-8", errors="replace")
-        analysis = analyze_code(source_code)
+        analysis = parse_fn(file_path, source_code)
         analysis["file_path"] = file_path
         repo_analyses[file_path] = analysis
 
     return repo_analyses
+
+
+def analyze_multilang_repository_at_ref(repo_path, ref):
+    """Analyze every AST-supported source file at ref without reading working tree."""
+    safe_ref = validate_git_ref(ref)
+    source_files = list_supported_source_files_at_ref(repo_path, safe_ref)
+    max_files = get_max_repo_python_files()
+    if len(source_files) > max_files:
+        source_files = source_files[:max_files]
+    return _analyze_blobs_at_ref(repo_path, safe_ref, source_files, analyze_source_for_file)
+
+
+def analyze_repository_at_ref(repo_path, ref):
+    """Analyze every Python file at a specific Git revision without reading working tree."""
+    safe_ref = validate_git_ref(ref)
+    py_files = list_python_files_at_ref(repo_path, safe_ref)
+    max_files = get_max_repo_python_files()
+    if len(py_files) > max_files:
+        raise ValueError(
+            f"Repository at revision '{safe_ref}' contains {len(py_files)} Python files, "
+            f"exceeding the {max_files}-file safety limit."
+        )
+    return _analyze_blobs_at_ref(
+        repo_path,
+        safe_ref,
+        py_files,
+        lambda _fp, src: analyze_code(src),
+    )

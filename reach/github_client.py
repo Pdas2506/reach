@@ -9,7 +9,7 @@ import zipfile
 
 import httpx
 
-from reach.analyzer import IGNORED_DIRS, analyze_code
+from reach.analyzer import IGNORED_DIRS
 from reach.config import get_max_file_bytes, get_max_repo_size_kb
 from reach.git_diff import (
     classify_file_classes,
@@ -18,6 +18,13 @@ from reach.git_diff import (
     validate_git_ref,
 )
 from reach.impact import compute_impact_report
+from reach.languages import (
+    AST_CAPABILITIES,
+    analyze_source_for_file,
+    detect_file_language,
+    is_ast_supported_file,
+    is_ast_supported_language,
+)
 from reach.remote_git import (
     analyze_remote_pull_request,
     analyze_remote_repository,
@@ -297,18 +304,22 @@ class GitHubClient:
                 "GitHub REST API rate limit reached; branch list loaded via remote Git ls-remote."
             )
 
-        python_detected = True
+        ast_langs = []
+        file_only_langs = []
         if languages:
-            python_detected = "Python" in languages
-            if not python_detected:
-                lang_list = ", ".join(list(languages.keys())[:4])
+            for lang in languages:
+                if is_ast_supported_language(lang):
+                    ast_langs.append(lang)
+                else:
+                    file_only_langs.append(lang)
+            if not ast_langs and file_only_langs:
                 warnings.append(
-                    f"No Python files reported in repository languages ({lang_list}). "
-                    "REACH currently analyzes Python (.py) repositories only."
+                    f"Detected {', '.join(file_only_langs[:4])}; REACH will provide file-level diff "
+                    "and language analysis (AST dependency graphing covers Python, JavaScript/JSX, TypeScript/TSX, and Java)."
                 )
-        elif primary_language and primary_language != "Python":
+        elif primary_language and not is_ast_supported_language(primary_language):
             warnings.append(
-                f"Primary language is {primary_language}. REACH analyzes Python (.py) files and skips other languages."
+                f"Primary language is {primary_language}; REACH will provide file-level diff and language analysis."
             )
 
         return {
@@ -318,9 +329,16 @@ class GitHubClient:
             "description": description,
             "primary_language": primary_language,
             "languages": languages,
+            "supported_languages": ast_langs or (
+                [primary_language] if primary_language and is_ast_supported_language(primary_language) else []
+            ),
+            "language_capabilities": {
+                lang: AST_CAPABILITIES[lang] if is_ast_supported_language(lang) else ["file_diff"]
+                for lang in (languages or ({primary_language: 1} if primary_language else {}))
+            },
             "size_kb": size_kb,
             "is_private": is_private,
-            "python_detected": python_detected,
+            "python_detected": "Python" in (languages or {}) or primary_language == "Python",
             "branches": branches,
             "recent_commits": recent_commits,
             "warnings": warnings,
@@ -626,39 +644,61 @@ class GitHubClient:
             params={"per_page": 100},
         ).json()
 
-        changed_py_entries = []
+        changed_entries = []
         for item in pr_files_data:
             raw_filename = item.get("filename", "")
-            if not raw_filename.endswith(".py"):
+            if not raw_filename:
                 continue
             item = dict(item)
             item["filename"] = sanitize_relative_repo_path(raw_filename)
             if item.get("previous_filename"):
                 item["previous_filename"] = sanitize_relative_repo_path(item["previous_filename"])
-            changed_py_entries.append(item)
+            changed_entries.append(item)
 
-        changed_py_paths = [
-            item["filename"] for item in changed_py_entries
-            if item.get("status") != "removed"
+        changed_ast_paths = [
+            item["filename"] for item in changed_entries
+            if item.get("status") != "removed" and is_ast_supported_file(item["filename"])
         ]
 
         head_sources, extra_warnings = self._fetch_sources_from_zip_archive(
-            head_owner, head_repo, head_sha, must_include=changed_py_paths
+            head_owner, head_repo, head_sha, must_include=changed_ast_paths
         )
+        all_repo_files = []
         if head_sources is None:
-            repo_py_files, extra_warnings = self._list_repo_python_files(
-                head_owner, head_repo, head_sha, must_include=changed_py_paths
-            )
+            tree_resp = self._request(
+                "GET",
+                f"/repos/{head_owner}/{head_repo}/git/trees/{head_sha}",
+                params={"recursive": "1"},
+            ).json()
+            if tree_resp.get("truncated"):
+                extra_warnings.append(
+                    "GitHub repository tree response was truncated; analysis covers available files only."
+                )
+            for entry in tree_resp.get("tree", []):
+                if entry.get("type") != "blob":
+                    continue
+                path = entry.get("path", "")
+                if not path:
+                    continue
+                parts = PurePosixPath(path).parts
+                if any(part in IGNORED_DIRS for part in parts):
+                    continue
+                all_repo_files.append(path)
+            ast_repo_files = sorted(set(p for p in all_repo_files if is_ast_supported_file(p)))
+            if len(ast_repo_files) > MAX_REPO_PYTHON_FILES:
+                required = [p for p in changed_ast_paths if p in ast_repo_files]
+                remaining = [p for p in ast_repo_files if p not in required]
+                ast_repo_files = sorted(
+                    set(required + remaining[: max(0, MAX_REPO_PYTHON_FILES - len(required))])
+                )
+                extra_warnings.append(
+                    f"Repository exceeds {MAX_REPO_PYTHON_FILES} AST-supported source files; "
+                    f"static graph covers the first {MAX_REPO_PYTHON_FILES} files."
+                )
             head_sources = {
                 file_path: self._fetch_raw_file(head_owner, head_repo, file_path, head_sha)
-                for file_path in repo_py_files
+                for file_path in ast_repo_files
             }
-
-        if not head_sources and not changed_py_entries:
-            raise ValueError(
-                "Unsupported repository language: no Python (.py) files were found in this pull request. "
-                "REACH currently analyzes Python repositories."
-            )
 
         if is_fork:
             extra_warnings.append(
@@ -667,11 +707,13 @@ class GitHubClient:
 
         repo_analyses = {}
         for file_path, source_code in head_sources.items():
-            analysis = analyze_code(source_code)
-            analysis["file_path"] = file_path
-            repo_analyses[file_path] = analysis
+            if is_ast_supported_file(file_path):
+                analysis = analyze_source_for_file(file_path, source_code)
+                analysis["file_path"] = file_path
+                repo_analyses[file_path] = analysis
 
         changed_files = []
+        changed_file_details = []
         added = []
         modified = []
         deleted = []
@@ -680,13 +722,14 @@ class GitHubClient:
         deleted_classes = []
         base_sources = {}
 
-        for item in changed_py_entries:
+        for item in changed_entries:
             file_path = item["filename"]
             gh_status = item.get("status", "modified")
             status = "deleted" if gh_status == "removed" else (
                 "added" if gh_status == "added" else "modified"
             )
             hunks = parse_patch_hunks(item.get("patch", ""))
+            ast_supported = is_ast_supported_file(file_path)
 
             changed_files.append({
                 "file_path": file_path,
@@ -694,6 +737,17 @@ class GitHubClient:
                 "old_lines": hunks["old_lines"],
                 "new_lines": hunks["new_lines"],
             })
+            changed_file_details.append({
+                "file_path": file_path,
+                "status": status,
+                "language": detect_file_language(file_path),
+                "analysis_mode": "ast_and_graph" if ast_supported else "file_diff_only",
+                "lines_added": len(hunks["new_lines"]),
+                "lines_deleted": len(hunks["old_lines"]),
+            })
+
+            if not ast_supported:
+                continue
 
             old_code = ""
             if status != "added":
@@ -712,12 +766,14 @@ class GitHubClient:
                 new_code,
                 hunks["old_lines"],
                 hunks["new_lines"],
+                file_path=file_path,
             )
             class_classified = classify_file_classes(
                 old_code,
                 new_code,
                 hunks["old_lines"],
                 hunks["new_lines"],
+                file_path=file_path,
             )
             for name in classified["added"]:
                 added.append(f"{file_path}::{name}")
@@ -735,23 +791,30 @@ class GitHubClient:
         base_analyses = {}
         if deleted or deleted_classes:
             try:
-                base_py_files, _ = self._list_repo_python_files(
-                    owner, repo, base_sha, must_include=list(base_sources.keys())
-                )
-                for fp in base_py_files:
+                base_ast_files = []
+                base_tree = self._request(
+                    "GET",
+                    f"/repos/{owner}/{repo}/git/trees/{base_sha}",
+                    params={"recursive": "1"},
+                ).json()
+                for entry in base_tree.get("tree", []):
+                    if entry.get("type") == "blob" and is_ast_supported_file(entry.get("path", "")):
+                        base_ast_files.append(entry["path"])
+                for fp in sorted(set(base_ast_files))[:MAX_REPO_PYTHON_FILES]:
                     src = base_sources.get(fp) or self._fetch_raw_file(owner, repo, fp, base_sha)
-                    base_analysis = analyze_code(src)
+                    base_analysis = analyze_source_for_file(fp, src)
                     base_analysis["file_path"] = fp
                     base_analyses[fp] = base_analysis
             except FileNotFoundError:
                 for fp, src in base_sources.items():
-                    if src:
-                        base_analysis = analyze_code(src)
+                    if src and is_ast_supported_file(fp):
+                        base_analysis = analyze_source_for_file(fp, src)
                         base_analysis["file_path"] = fp
                         base_analyses[fp] = base_analysis
 
         changes = {
             "changed_files": changed_files,
+            "changed_file_details": changed_file_details,
             "added": sorted(added),
             "modified": sorted(modified),
             "deleted": sorted(deleted),
@@ -767,6 +830,7 @@ class GitHubClient:
             extra_warnings=extra_warnings,
             base_analyses=base_analyses or None,
             base_ref=base_ref,
+            repo_file_paths=all_repo_files or list(head_sources.keys()),
         )
 
         return {

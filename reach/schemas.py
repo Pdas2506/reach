@@ -217,6 +217,37 @@ class GitHubPullRequestsResponse(BaseModel):
     pull_requests: list[PullRequestSummarySchema]
 
 
+class ChangedFileDetailSchema(BaseModel):
+    """Per-file change metadata including detected language and analysis depth."""
+
+    file_path: str
+    status: str
+    language: str
+    analysis_mode: str
+    lines_added: int = 0
+    lines_deleted: int = 0
+
+
+class LanguageEntrySchema(BaseModel):
+    """Language/file-type statistics and capabilities detected at target revision."""
+
+    language: str
+    file_count: int
+    analysis_mode: str
+    capabilities: list[str] = Field(default_factory=list)
+
+
+class LanguageSummarySchema(BaseModel):
+    """Repository-wide language detection and capability summary."""
+
+    total_files: int = 0
+    file_counts_by_language: dict[str, int] = Field(default_factory=dict)
+    detected_languages: list[LanguageEntrySchema] = Field(default_factory=list)
+    supported_languages: list[str] = Field(default_factory=list)
+    unsupported_languages: list[str] = Field(default_factory=list)
+    language_capabilities: dict[str, list[str]] = Field(default_factory=dict)
+
+
 class GitHubRepoInfoResponse(BaseModel):
     """Validated public GitHub repository metadata, branches, and recent commits."""
 
@@ -226,6 +257,8 @@ class GitHubRepoInfoResponse(BaseModel):
     description: str = ""
     primary_language: str | None = None
     languages: dict[str, int] = Field(default_factory=dict)
+    supported_languages: list[str] = Field(default_factory=list)
+    language_capabilities: dict[str, list[str]] = Field(default_factory=dict)
     size_kb: int = 0
     is_private: bool = False
     python_detected: bool = True
@@ -319,6 +352,8 @@ class AnalyzeResponse(BaseModel):
     target_ref: str | None
     pull_request: PullRequestSummarySchema | None = None
     changed_files: list[str]
+    changed_file_details: list[ChangedFileDetailSchema] = Field(default_factory=list)
+    language_summary: LanguageSummarySchema = Field(default_factory=LanguageSummarySchema)
     changed_functions: ChangedFunctionsSchema
     changed_classes: ChangedFunctionsSchema = Field(
         default_factory=lambda: ChangedFunctionsSchema(added=[], modified=[], deleted=[])

@@ -162,6 +162,8 @@ def _build_analyze_response(repo_path, base_ref, target_ref, report, pull_reques
         target_ref=target_ref,
         pull_request=pull_request,
         changed_files=report["changed_files"],
+        changed_file_details=report.get("changed_file_details", []),
+        language_summary=report.get("language_summary", {}),
         changed_functions=report["changed_functions"],
         changed_classes=report.get(
             "changed_classes",

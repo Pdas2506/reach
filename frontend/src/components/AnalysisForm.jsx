@@ -51,7 +51,7 @@ export default function AnalysisForm({
             {mode === "local"
               ? "Compare two Git revisions inside a permitted local repository."
               : mode === "github-repo"
-              ? "Validate a public GitHub Python repository and compare branches or commit SHAs in isolation."
+              ? "Validate any public GitHub repository and compare branches or commit SHAs in isolation."
               : "Paste a public GitHub Pull Request URL or select a PR (including fork PRs) to analyze."}
           </p>
         </div>
@@ -203,7 +203,8 @@ export default function AnalysisForm({
               </div>
               <span className="field-hint">
                 Accepts public <code>https://github.com/owner/repo</code> URLs or{" "}
-                <code>owner/repo</code>. Initially supports Python repositories.
+                <code>owner/repo</code>. Supports Python, JavaScript/JSX, TypeScript/TSX, and Java
+                AST analysis, plus universal file-level diffing for all other repositories.
               </span>
             </div>
 
@@ -261,7 +262,16 @@ export default function AnalysisForm({
               </span>
               {githubRepoInfo.primary_language && (
                 <span className="meta-chip">
-                  Language: {githubRepoInfo.primary_language}
+                  Primary: {githubRepoInfo.primary_language}
+                </span>
+              )}
+              {githubRepoInfo.supported_languages && githubRepoInfo.supported_languages.length > 0 ? (
+                <span className="meta-chip">
+                  AST + Graph: {githubRepoInfo.supported_languages.join(", ")}
+                </span>
+              ) : (
+                <span className="meta-chip">
+                  Analysis: Universal File-Level Diff
                 </span>
               )}
               <span className="meta-chip">

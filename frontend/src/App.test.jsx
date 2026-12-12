@@ -8,6 +8,25 @@ const SAMPLE_REPORT = {
   base_ref: "HEAD~1",
   target_ref: "HEAD",
   changed_files: ["models.py", "pricing.py"],
+  changed_file_details: [
+    { file_path: "models.py", status: "modified", language: "Python", analysis_mode: "ast_and_graph", lines_added: 2, lines_deleted: 1 },
+    { file_path: "pricing.py", status: "modified", language: "Python", analysis_mode: "ast_and_graph", lines_added: 5, lines_deleted: 2 },
+  ],
+  language_summary: {
+    total_files: 6,
+    file_counts_by_language: { Python: 6 },
+    detected_languages: [
+      {
+        language: "Python",
+        file_count: 6,
+        analysis_mode: "ast_and_graph",
+        capabilities: ["ast_symbols", "dependency_graph"],
+      },
+    ],
+    supported_languages: ["Python"],
+    unsupported_languages: [],
+    language_capabilities: { Python: ["ast_symbols", "dependency_graph"] },
+  },
   changed_functions: {
     added: ["pricing.py::apply_loyalty_discount"],
     modified: ["pricing.py::calculate_tax"],
@@ -409,5 +428,64 @@ describe("REACH Dashboard App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Analyze Impact" }));
     expect(await screen.findByText("/checkout")).toBeInTheDocument();
+  });
+
+  it("renders detected languages and universal file-level diff for non-AST repositories", async () => {
+    const docsReport = {
+      ...SAMPLE_REPORT,
+      repo_path: "monojitgoswami69/monojitgoswami69",
+      repo_name: "monojitgoswami69/monojitgoswami69",
+      changed_files: ["README.md", "assets/trust.webp"],
+      changed_file_details: [
+        { file_path: "README.md", status: "modified", language: "Markdown", analysis_mode: "file_diff_only", lines_added: 3, lines_deleted: 1 },
+        { file_path: "assets/trust.webp", status: "added", language: "WebP", analysis_mode: "file_diff_only", lines_added: 0, lines_deleted: 0 },
+      ],
+      language_summary: {
+        total_files: 24,
+        file_counts_by_language: { SVG: 20, WebP: 2, Markdown: 1, YAML: 1 },
+        detected_languages: [
+          { language: "SVG", file_count: 20, analysis_mode: "file_diff_only", capabilities: ["file_diff"] },
+          { language: "WebP", file_count: 2, analysis_mode: "file_diff_only", capabilities: ["file_diff"] },
+          { language: "Markdown", file_count: 1, analysis_mode: "file_diff_only", capabilities: ["file_diff"] },
+          { language: "YAML", file_count: 1, analysis_mode: "file_diff_only", capabilities: ["file_diff"] },
+        ],
+        supported_languages: [],
+        unsupported_languages: ["Markdown", "SVG", "WebP", "YAML"],
+        language_capabilities: {},
+      },
+      changed_functions: { added: [], modified: [], deleted: [] },
+      changed_classes: { added: [], modified: [], deleted: [] },
+      affected_functions: { direct: [], indirect: [], all: [] },
+      affected_application_functions: { direct: [], indirect: [], all: [] },
+      affected_test_functions: { direct: [], indirect: [], all: [] },
+      affected_files: [],
+      affected_routes: [],
+      affected_background_jobs: [],
+      related_tests: [],
+      functions_without_static_test_connection: [],
+      dependency_paths: [],
+      warnings: ["Repository contains Markdown, SVG, WebP, YAML; universal file-level diff report generated."],
+    };
+
+    mockApiResponses({ analyzeOk: true, publicMode: true });
+    const origFetch = global.fetch;
+    global.fetch = vi.fn((url, opts) => {
+      if (url.endsWith("/github/analyze-repo")) {
+        return Promise.resolve({ ok: true, json: async () => docsReport });
+      }
+      return origFetch(url, opts);
+    });
+
+    render(<App />);
+    expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("GitHub Repository URL"), {
+      target: { value: "https://github.com/monojitgoswami69/monojitgoswami69" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Repository" }));
+
+    expect(await screen.findByText("Detected Languages & Analysis Capabilities")).toBeInTheDocument();
+    expect(screen.getByText("assets/trust.webp")).toBeInTheDocument();
+    expect(screen.getByText(/24 file\(s\) scanned/)).toBeInTheDocument();
   });
 });

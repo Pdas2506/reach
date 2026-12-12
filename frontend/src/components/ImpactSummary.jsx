@@ -117,7 +117,7 @@ export default function ImpactSummary({ report }) {
             <h4>Changed Files ({report.changed_files.length})</h4>
             <ItemList
               items={report.changed_files}
-              emptyText="No Python files changed."
+              emptyText="No file changes detected."
             />
           </div>
           <div className="sub-group">

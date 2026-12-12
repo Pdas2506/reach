@@ -7,8 +7,8 @@ REACH accepts public GitHub repository URLs and pull request URLs from untrusted
 ## 1. Core Security Boundaries
 
 1. **Zero Code or Dependency Execution:**
-   - Analyzed repositories are parsed strictly via Python's built-in `ast.parse()`.
-   - Repository modules are **never** imported (`importlib`), executed (`exec`/`eval`), installed (`pip install`), or run via test runners (`pytest`).
+   - Analyzed repositories are parsed strictly via static AST parsers (`ast.parse()` for Python and in-memory Tree-sitter grammars for JS/JSX/TS/TSX/Java); unsupported formats are summarized solely via Git diff headers without parsing untrusted file payloads as code.
+   - Repository modules are **never** imported (`importlib`), executed (`exec`/`eval`), installed (`pip install`, `npm install`, `mvn`), or run via test runners (`pytest`, `vitest`).
 2. **Strict GitHub URL Allowlisting & SSRF Prevention (`reach/github_client.py`):**
    - `parse_github_repo_url()` and `parse_github_pr_url()` permit only canonical `https://github.com/owner/repo` / `/pull/<id>` inputs.
    - Rejects non-HTTPS schemes (`http://`, `file://`, `ssh://`, `git://`, `javascript:`), non-`github.com` hostnames (`127.0.0.1`, `169.254.169.254`, internal hosts), custom ports, embedded credentials (`user:pass@`), query strings, fragments, and `..` segments.

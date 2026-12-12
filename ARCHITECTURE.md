@@ -16,7 +16,7 @@ flowchart LR
     API --> GIT["Local Git Diff & Tree<br/>(reach/git_diff.py)"]
     GH --> REMOTE
     REMOTE --> GIT
-    GIT --> AST["AST Source Analyzer<br/>(reach/analyzer.py)"]
+    GIT --> AST["Modular Language Adapters<br/>(reach/languages/)"]
     GH --> AST
     AST --> GRAPH["NetworkX Call & Class Graph<br/>(reach/graph.py)"]
     GRAPH --> IMPACT["Impact & Path Engine<br/>(reach/impact.py)"]
@@ -57,10 +57,11 @@ flowchart TD
    - Acquires a bounded concurrency slot (`REACH_MAX_CONCURRENT_ANALYSES=4`, returning `503` if exhausted).
    - Runs `git clone --no-checkout --no-tags --depth=... --filter=blob:limit=<max_file_bytes>` from canonical `https://github.com/{owner}/{repo}.git` with `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_GLOBAL=os.devnull`, `protocol.allow=never` + `protocol.https.allow=always`, `core.hooksPath=os.devnull`, `core.symlinks=false`, `submodule.recurse=false`, and `transfer.fsckObjects=true`.
    - For **fork Pull Requests**, fetches `refs/pull/{pr_number}/head` directly from upstream and resolves `git merge-base` against `base_sha`.
-   - Checks disk size (`REACH_MAX_CLONE_BYTES`) and verifies Python (`.py`) files exist in the compared revisions—returning an explicit `422 Unsupported repository language` error for non-Python repositories.
-3. **AST Parsing, Graph & Explainability (`reach/analyzer.py`, `reach/graph.py`, `reach/impact.py`):**
-   - Reads `.py` blobs directly via `git cat-file --batch` (zero working-tree execution).
-   - Builds the directed NetworkX call & class-inheritance graph (`src/` layouts, relative imports, `__init__.py` re-exports, historical base-revision deletions), traces upstream callers, separates application functions from runnable tests, detects routes and deduplicated background jobs, and generates explainable paths + sanitized Markdown.
+   - Checks disk size (`REACH_MAX_CLONE_BYTES`) and inventories all files at `target_ref` (`detect_repository_languages`) to classify AST-supported languages (`Python`, `JavaScript`, `JSX`, `TypeScript`, `TSX`, `Java`) alongside `file_diff_only` formats.
+3. **Modular Language Parsing, Graph & Explainability (`reach/languages/`, `reach/graph.py`, `reach/impact.py`):**
+   - Reads AST-supported blobs directly via `git cat-file --batch` (zero working-tree execution) and parses diff hunks for all changed files (including binaries).
+   - Routes each file through `analyze_source_for_file()` (`ast.parse` for Python; Tree-sitter adapters for JS/JSX, TS/TSX, and Java).
+   - Builds the directed NetworkX call & class-inheritance graph (`src/` layouts, relative JS/TS imports, barrel/package re-exports, Java package imports, historical base-revision deletions), traces upstream callers, separates application symbols from runnable tests, detects framework routes and background jobs, and generates explainable paths + sanitized Markdown.
 
 ---
 
@@ -72,7 +73,8 @@ flowchart TD
 | `reach/security.py` | Local allowed-root isolation, `public` mode blocks, symlink & relative path traversal guards |
 | `reach/github_client.py` | Strict GitHub URL parsers, metadata/branch discovery, fork-aware PR analysis, SSRF/zip guards |
 | `reach/remote_git.py` | Hardened `--no-checkout` isolated cloning, concurrency semaphore, fork `refs/pull` fetch, language validation, temp cleanup |
-| `reach/analyzer.py` | Safe AST parsing (`ast.parse` only), symbol/call/route/job extraction, file & repo caps |
+| `reach/analyzer.py` | Safe Python AST parsing (`ast.parse` only), symbol/call/route/job extraction, file & repo caps |
+| `reach/languages/` | Multi-language registry (`registry.py`), shared validation (`base.py`), Python AST wrapper, and Tree-sitter JS/JSX/TS/TSX & Java adapters |
 | `reach/graph.py` | NetworkX dependency graph builder, import & `src/`/`__init__.py` resolution |
 | `reach/git_diff.py` | Bounded Git subprocess wrapper, hunk parsing, revision-isolated `cat-file --batch` AST analysis |
 | `reach/impact.py` | Upstream caller traversal, test/app separation, historical deleted symbols, explainable paths |

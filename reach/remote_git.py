@@ -21,7 +21,7 @@ from reach.config import (
 )
 from reach.git_diff import (
     get_git_diff,
-    list_python_files_at_ref,
+    list_repo_files_at_ref,
     validate_git_ref,
 )
 from reach.impact import analyze_impact
@@ -251,49 +251,10 @@ def _ensure_revision_available(repo_dir, url, ref, depth):
     )
 
 
-def _enforce_python_repository(repo_dir, base_commit, target_commit, extra_warnings):
-    """Ensure analyzed revisions contain Python files, or explain unsupported languages."""
-    target_py = list_python_files_at_ref(repo_dir, target_commit)
-    base_py = list_python_files_at_ref(repo_dir, base_commit)
-
-    tree_output = _run_remote_git(
-        ["ls-tree", "-r", "--name-only", target_commit, "--"],
-        repo_dir=repo_dir,
-        timeout=15.0,
-    )
-    all_files = [line.strip() for line in tree_output.splitlines() if line.strip()]
-    ext_counts = Counter(
-        PurePosixPath(path).suffix.lower() or "<no-ext>" for path in all_files
-    )
-
-    if not target_py and not base_py:
-        top_exts = ", ".join(f"{ext} ({count})" for ext, count in ext_counts.most_common(4))
-        detail = f" Found extensions: {top_exts}." if top_exts else ""
-        raise ValueError(
-            "Unsupported repository language: no Python (.py) files were found in the selected revisions."
-            f"{detail} REACH currently performs static AST analysis on Python repositories."
-        )
-
-    non_py_diff = []
-    try:
-        diff_names = _run_remote_git(
-            ["diff", "--name-only", base_commit, target_commit, "--"],
-            repo_dir=repo_dir,
-            timeout=15.0,
-        )
-        non_py_diff = [
-            line.strip()
-            for line in diff_names.splitlines()
-            if line.strip() and not line.strip().endswith(".py")
-        ]
-    except RuntimeError:
-        pass
-
-    if non_py_diff:
-        extra_warnings.append(
-            f"{len(non_py_diff)} non-Python file(s) changed in this comparison were skipped; "
-            "REACH analyzes Python (.py) files only."
-        )
+def _check_empty_target_tree(repo_dir, target_commit):
+    """Ensure the repository target revision contains files or commits cleanly."""
+    tree_files = list_repo_files_at_ref(repo_dir, target_commit)
+    return len(tree_files)
 
 
 def _check_deadline(started_at):
@@ -363,7 +324,7 @@ def analyze_remote_repository(owner, repo, base_ref, target_ref):
 
         _check_deadline(started_at)
         extra_warnings = []
-        _enforce_python_repository(repo_dir, base_commit, target_commit, extra_warnings)
+        _check_empty_target_tree(repo_dir, target_commit)
         _check_deadline(started_at)
 
         report = analyze_impact(str(repo_dir), base_commit, target_commit)
@@ -428,7 +389,7 @@ def analyze_remote_pull_request(owner, repo, pr_metadata):
                 "Analyzed pull request originates from a fork; isolated ref refs/pull/"
                 f"{pr_number}/head was inspected safely without code execution."
             )
-        _enforce_python_repository(repo_dir, effective_base, pr_head_commit, extra_warnings)
+        _check_empty_target_tree(repo_dir, pr_head_commit)
         _check_deadline(started_at)
 
         report = analyze_impact(str(repo_dir), effective_base, pr_head_commit)

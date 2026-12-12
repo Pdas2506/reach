@@ -5,9 +5,46 @@ export default function OverviewTab({ report }) {
   const warnings = report.warnings || [];
   const limitations = report.limitations || [];
   const paths = report.dependency_paths || [];
+  const langSummary = report.language_summary || null;
+  const detectedLanguages = langSummary?.detected_languages || [];
+  const changedFileDetails = report.changed_file_details || [];
 
   return (
     <div className="tab-stack">
+      {detectedLanguages.length > 0 && (
+        <section className="panel" aria-label="Detected languages and capabilities">
+          <div className="row-between">
+            <h3>Detected Languages &amp; Analysis Capabilities</h3>
+            <span className="muted mono-sm">
+              {langSummary.total_files} file(s) scanned &middot;{" "}
+              {(langSummary.supported_languages || []).length} AST-supported &middot;{" "}
+              {(langSummary.unsupported_languages || []).length} file-diff only
+            </span>
+          </div>
+          <div className="repo-meta-strip">
+            {detectedLanguages.map((entry) => {
+              const isAst = entry.analysis_mode === "ast_and_graph";
+              const caps = (entry.capabilities || [])
+                .map((c) => c.replace(/_/g, " "))
+                .join(", ");
+              return (
+                <span
+                  key={entry.language}
+                  className={`meta-chip ${isAst ? "meta-accent" : ""}`}
+                  title={caps ? `Capabilities: ${caps}` : "File-level diff"}
+                >
+                  <strong>{entry.language}</strong>
+                  <span>({entry.file_count})</span>
+                  <span className={`badge ${isAst ? "badge-ok" : "badge-warn"}`}>
+                    {isAst ? "AST + Graph" : "File Diff"}
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <div className="two-col-grid">
         <section className="panel">
           <h3>Recommended Review Actions</h3>
@@ -29,7 +66,28 @@ export default function OverviewTab({ report }) {
           <div className="sub-block">
             <h4>Changed Files ({report.changed_files.length})</h4>
             {report.changed_files.length === 0 ? (
-              <p className="muted">No Python files changed.</p>
+              <p className="muted">No file changes detected.</p>
+            ) : changedFileDetails.length > 0 ? (
+              <ul className="compact-list">
+                {changedFileDetails.map((detail) => (
+                  <li key={detail.file_path} className="list-item row-between">
+                    <div>
+                      <code>{detail.file_path}</code>{" "}
+                      <span className="badge badge-modified">{detail.language}</span>{" "}
+                      <span
+                        className={`badge ${
+                          detail.analysis_mode === "ast_and_graph" ? "badge-ok" : "badge-warn"
+                        }`}
+                      >
+                        {detail.analysis_mode === "ast_and_graph" ? "AST" : "Diff"}
+                      </span>
+                    </div>
+                    <span className="muted mono-sm">
+                      {detail.status} (+{detail.lines_added}/-{detail.lines_deleted})
+                    </span>
+                  </li>
+                ))}
+              </ul>
             ) : (
               <ul className="compact-list">
                 {report.changed_files.map((f) => (

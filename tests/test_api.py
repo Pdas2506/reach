@@ -180,7 +180,7 @@ def test_analyze_endpoint_with_empty_diff(tmp_path):
     assert data["changed_functions"] == {"added": [], "modified": [], "deleted": []}
     assert data["affected_functions"] == {"direct": [], "indirect": [], "all": []}
     assert data["dependency_paths"] == []
-    assert any("No Python file changes" in w for w in data["warnings"])
+    assert any("No file changes" in w for w in data["warnings"])
 
 
 def test_analyze_endpoint_rejects_invalid_git_ref(tmp_path):

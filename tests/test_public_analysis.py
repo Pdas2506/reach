@@ -176,11 +176,13 @@ def test_remote_branch_commit_empty_diff_and_unsupported_language(tmp_path, monk
     # Empty diff
     empty_report = analyze_remote_repository("demo", "pyapp", "main", "main")
     assert empty_report["changed_files"] == []
-    assert any("No Python file changes" in w for w in empty_report["warnings"])
+    assert any("No file changes" in w for w in empty_report["warnings"])
 
-    # Unsupported language
-    with pytest.raises(ValueError, match="Unsupported repository language"):
-        analyze_remote_repository("demo", "jsapp", "main", "feature/change")
+    # JavaScript repository is now analyzed via Tree-sitter AST + dependency graph
+    js_report = analyze_remote_repository("demo", "jsapp", "main", "feature/change")
+    assert js_report["changed_files"] == ["index.js"]
+    assert js_report["changed_functions"]["modified"] == ["index.js::run"]
+    assert "JavaScript" in js_report["language_summary"]["supported_languages"]
 
 
 def test_remote_fork_pr_analysis_and_mocked_fork_pr(tmp_path, monkeypatch):

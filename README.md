@@ -1,19 +1,19 @@
 # REACH – Intelligent Code Impact Analysis Tool
 
-REACH is a public-ready static code impact analysis platform for Python repositories. Visitors can submit any **public GitHub repository URL** (comparing branches or commit SHAs) or **GitHub pull request URL** (including fork PRs) directly in the browser—or run in `local` mode during desktop development—without ever executing analyzed repository code.
+REACH is a public-ready, multi-language static code impact analysis platform. Visitors can submit any **public GitHub repository URL** (comparing branches or commit SHAs) or **GitHub pull request URL** (including fork PRs) directly in the browser—or run in `local` mode during desktop development—without ever executing analyzed repository code.
 
 ---
 
 ## Features
 
-- **Public GitHub Repository Comparison:** Paste any public `https://github.com/owner/repo` URL, inspect repository metadata & language support automatically, select base/target branches or commit SHAs, and run isolated impact analysis.
+- **Automatic Language Detection & Tiered Capabilities:** Scans target Git revisions to report detected languages, file counts, AST-supported languages (`Python`, `JavaScript`, `JSX`, `TypeScript`, `TSX`, `Java`), and file-diff-only formats (Markdown, YAML, JSON, SVG, WebP, C/C++/Go/Rust, etc.).
+- **Public GitHub Repository Comparison:** Paste any public `https://github.com/owner/repo` URL (including documentation or asset-heavy repositories), inspect language compatibility and branches automatically, select base/target revisions, and run isolated impact analysis.
+- **Universal File-Level Diff Reporting:** Every valid Git repository receives structured per-file diff results (`language`, `status`, analysis tier, line counts, and binary file support) even when no AST-supported files are present.
 - **GitHub Pull Request Analysis (Including Fork PRs):** Paste a PR URL (`https://github.com/owner/repo/pull/123`) or browse open PRs; isolates fork revisions safely using `refs/pull/<pr>/head` and `merge-base`.
-- **Optional Local Development Mode:** Supports analyzing local Git repositories inside `REACH_ALLOWED_ROOTS` when `REACH_MODE=local`, while hiding local filesystem controls completely in `REACH_MODE=public`.
-- **Revision-Isolated AST Parsing:** Clones with `--no-checkout` into per-request temporary directories, reads `.py` blobs directly from Git objects (`git cat-file --batch`), never installs dependencies or executes target code, and cleans up after success or failure.
-- **Function, Class & Historical Deletion Support:** Identifies added, modified, and deleted functions (`def` / `async def`) and classes, including historical base-revision nodes for deleted code.
-- **Multi-File Dependency Graph:** Builds a NetworkX call & inheritance graph resolving same-file calls, absolute imports, relative imports, `src/` layouts, and `__init__.py` package re-exports (`static_call` vs. `heuristic_import`).
-- **Routes, Background Jobs & Static Test Reachability:** Detects FastAPI/Flask route decorators (`@app.get`, `@router.post`, `@app.route`), deduplicates background jobs (`@shared_task`, `@task`, `add_task()`, `delay()`, `apply_async()`, `enqueue()`), separates application symbols from runnable tests, and flags changed functions with no detected static test connection.
-- **Interactive Dashboard & Exportable Reports:** Dark-first React + Vite UI with zoom/pan/fit SVG graph, filterable symbols, dependency evidence, copyable PR comments, and sanitized Markdown downloads.
+- **Modular AST Adapters (`ast` + Tree-sitter):** Parses Python (`ast.parse`) and JavaScript/JSX/TypeScript/TSX/Java (Tree-sitter) directly from Git objects (`git cat-file --batch`) with `--no-checkout`, never installing dependencies or executing target code.
+- **Multi-Language Dependency Graph & Historical Deletions:** Builds a NetworkX call & class/type-inheritance graph resolving cross-file imports, barrel/package re-exports (`__init__.py`, `index.*`), Java packages, and historical base-revision deletions.
+- **Routes, Background Jobs & Static Test Reachability:** Detects FastAPI/Flask, Express/Fastify, and Spring `@*Mapping` routes, deduplicates Python background jobs, separates application code from multi-language test suites (`test_*`, `test()`/`it()`, `@Test`), and surfaces changed symbols with no detected static test connection.
+- **Interactive Dashboard & Exportable Reports:** Dark-first React + Vite UI with detected language badges, zoom/pan/fit SVG graph, filterable symbols, dependency evidence, copyable PR comments, and sanitized Markdown downloads.
 
 ---
 
@@ -27,7 +27,7 @@ flowchart LR
     API --> CFG["Limits & Mode Guards<br/>(reach/config.py, reach/security.py)"]
     API --> GH["GitHub URL Validator & API<br/>(reach/github_client.py)"]
     API --> REMOTE["Isolated --no-checkout Clone<br/>(reach/remote_git.py)"]
-    REMOTE --> AST["Safe AST Analyzer (ast.parse)<br/>(reach/analyzer.py)"]
+    REMOTE --> AST["Modular Language Adapters<br/>(Python AST + Tree-sitter JS/TS/Java)<br/>(reach/languages/)"]
     AST --> GRAPH["NetworkX Graph<br/>(reach/graph.py)"]
     GRAPH --> IMPACT["Impact & Path Engine<br/>(reach/impact.py)"]
     IMPACT --> REPORT["Sanitized Markdown<br/>(reach/report.py)"]
@@ -39,24 +39,32 @@ flowchart LR
 ## Technology Stack
 
 - **Backend:** Python 3.12+, FastAPI, Uvicorn, Pydantic v2
-- **Static Analysis & Graph:** Python built-in `ast`, NetworkX
+- **Static Analysis & Graph:** Python built-in `ast`, Tree-sitter (`tree-sitter`, `tree-sitter-javascript`, `tree-sitter-typescript`, `tree-sitter-java`), NetworkX
 - **Version Control & API:** Hardened Git CLI (`--no-checkout`, non-interactive), `httpx`
 - **Frontend:** React 19, Vite 6
 - **Containerization & CI:** Multi-stage Docker (`node:20-alpine` + `python:3.12-slim`), GitHub Actions
 
 ---
 
-## Supported Repositories & Public Usage
+## Supported Repositories & Language Capabilities
 
 1. Open the REACH web dashboard.
 2. **Repository Comparison (default in public mode):**
-   - Enter a public GitHub URL (for example `https://github.com/pallets/itsdangerous`).
-   - Branches, recent commits, repository size, and language compatibility load automatically.
+   - Enter any public GitHub URL (for example `https://github.com/pallets/itsdangerous`, `https://github.com/sindresorhus/is`, or `https://github.com/monojitgoswami69/monojitgoswami69`).
+   - Branches, recent commits, repository size, and detected language capabilities load automatically.
    - Choose base and target branches or commit SHAs and click **Analyze Repository**.
 3. **Pull Request Analysis:**
    - Switch to **Pull Request Analysis**, paste a PR URL (for example `https://github.com/encode/httpx/pull/3442`), or browse open PRs and click **Analyze Pull Request**.
 
-> **Language Support:** REACH initially analyzes **Python (`.py`)** repositories only. Repositories containing zero Python files return a clear `422 Unsupported repository language` explanation; mixed-language repositories analyze Python files and note skipped non-Python diffs.
+### Analysis Tiers by Language
+
+| Language / Format | Analysis Tier | Extracted Signals & Dependencies |
+|---|---|---|
+| **Python** (`.py`) | `ast_and_graph` | Functions, classes, inheritance, imports (`src/`, `__init__.py` re-exports), calls, FastAPI/Flask routes, background jobs, `test_*` reachability |
+| **JavaScript / JSX** (`.js`, `.mjs`, `.cjs`, `.jsx`) | `ast_and_graph` | Functions, classes, imports/re-exports/`require()`, calls, JSX `<Component />` references, Express/Fastify routes, Jest/Vitest `test()`/`it()` |
+| **TypeScript / TSX** (`.ts`, `.mts`, `.cts`, `.tsx`) | `ast_and_graph` | Same as JS/JSX plus TS `interface` / `type` / `enum` extraction and TSX component resolution |
+| **Java** (`.java`) | `ast_and_graph` | Classes/interfaces/enums/records, methods, packages & imports, calls/`new`, inheritance, Spring `@*Mapping` routes, JUnit `@Test` |
+| **Other Files** (`.md`, `.yml`, `.json`, `.svg`, `.webp`, C/C++/Go/Rust, binaries, etc.) | `file_diff_only` | Language/type inventory, file status (`added`/`modified`/`deleted`), added/deleted line counts, and universal diff reporting |
 
 ---
 
@@ -174,8 +182,8 @@ npm --prefix frontend run build
 ## Security & Known Limitations
 
 - Detailed threat model and isolation boundaries are documented in [SECURITY.md](./SECURITY.md).
-- **Python Scope:** Only Python (`.py`) repositories are supported; non-Python repos return a clear `422` message.
-- **Static AST Analysis Only:** Dynamic calls (`getattr`, runtime dependency injection, monkey-patching, class-body expressions like `staticmethod(fn)`) are not traced without type inference.
+- **Language Coverage:** Full AST symbol & cross-file dependency graphs run on Python, JavaScript/JSX, TypeScript/TSX, and Java; all other languages, configs, docs, and binary assets receive universal file-level diff reporting (`file_diff_only`) until dedicated adapters are added.
+- **Static AST Analysis Only:** Dynamic calls (`getattr`, runtime dependency injection, monkey-patching, class-body expressions like `staticmethod(fn)`), reflection, and cross-language FFI boundaries are not traced without type inference.
 - **Static Test Reachability vs. Coverage:** Connected `test_*` functions indicate static AST call reachability, not runtime test execution or line coverage.
 - **Shallow History Bounds:** Remote comparisons clone shallowly (`REACH_REMOTE_CLONE_DEPTH=50`) with one bounded deepen; very old historical commits without REST API resolution or shallow parents may require increasing `REACH_REMOTE_CLONE_DEPTH`.
 - **Single-Worker Rate Limiting:** Built-in rate limiting and concurrency semaphores are in-memory (`--workers 1`).

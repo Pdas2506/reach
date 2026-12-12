@@ -12,3 +12,9 @@ pytest
 
 # HTTP client required by FastAPI TestClient (and later for API calls)
 httpx
+
+# Tree-sitter multi-language parsing for JavaScript, TypeScript/TSX, and Java
+tree-sitter>=0.23.0
+tree-sitter-javascript
+tree-sitter-typescript
+tree-sitter-java

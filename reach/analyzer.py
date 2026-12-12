@@ -348,6 +348,26 @@ def analyze_file(file_path):
     return analysis
 
 
+def find_repo_files(repo_path):
+    """Find all non-ignored tracked-style files inside repo_path without following symlinks."""
+    root = Path(repo_path).resolve()
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"Repository folder not found: {repo_path}")
+
+    repo_files = []
+    for file_path in sorted(root.rglob("*")):
+        if not file_path.is_file() or file_path.is_symlink():
+            continue
+        resolved_file = file_path.resolve()
+        if not resolved_file.is_relative_to(root):
+            continue
+        relative_parts = file_path.relative_to(root).parts
+        if any(part in IGNORED_DIRS for part in relative_parts):
+            continue
+        repo_files.append(file_path.relative_to(root).as_posix())
+    return repo_files
+
+
 def find_python_files(repo_path):
     """Find all .py files inside a project folder, skipping ignored folders and symlink escapes."""
     root = Path(repo_path).resolve()
