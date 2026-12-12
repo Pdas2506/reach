@@ -1,0 +1,33 @@
+# Python virtual environment (each developer creates their own)
+.venv/
+
+# Python cache files (automatically created by Python to run faster)
+__pycache__/
+*.pyc
+
+# Environment variables and secrets (never upload tokens or passwords to GitHub)
+.env
+.env.*
+!.env.example
+!frontend/.env.example
+
+# Local SQLite database files
+*.db
+*.sqlite3
+
+# Test and coverage caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
+
+# Frontend dependencies and build output
+node_modules/
+frontend/dist/
+
+# Isolated local demonstration repository
+reach-demo/

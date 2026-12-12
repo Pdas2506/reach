@@ -1,0 +1,14 @@
+# Web framework for building REACH's backend API
+fastapi
+
+# Web server that runs our FastAPI application
+uvicorn
+
+# Graph library for mapping how functions depend on each other
+networkx
+
+# Testing tool to automatically verify our code works properly
+pytest
+
+# HTTP client required by FastAPI TestClient (and later for API calls)
+httpx

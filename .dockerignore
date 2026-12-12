@@ -1,0 +1,17 @@
+.venv/
+.git/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+reach-demo/
+.env
+.env.*
+!.env.example
+!frontend/.env.example
+*.db
+*.sqlite3
+*.log
+.DS_Store
+Thumbs.db

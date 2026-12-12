@@ -1,0 +1,321 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App.jsx";
+
+const SAMPLE_REPORT = {
+  repo_path: "c:\\repos\\reach-demo",
+  repo_name: "reach-demo",
+  base_ref: "HEAD~1",
+  target_ref: "HEAD",
+  changed_files: ["models.py", "pricing.py"],
+  changed_functions: {
+    added: ["pricing.py::apply_loyalty_discount"],
+    modified: ["pricing.py::calculate_tax"],
+    deleted: ["pricing.py::legacy_fee"],
+  },
+  changed_classes: {
+    added: [],
+    modified: ["models.py::Order"],
+    deleted: [],
+  },
+  affected_functions: {
+    direct: ["services.py::build_invoice", "tests/test_pricing.py::test_calculate_tax"],
+    indirect: ["api.py::checkout_endpoint"],
+    all: ["api.py::checkout_endpoint", "services.py::build_invoice", "tests/test_pricing.py::test_calculate_tax"],
+  },
+  affected_application_functions: {
+    direct: ["services.py::build_invoice"],
+    indirect: ["api.py::checkout_endpoint"],
+    all: ["api.py::checkout_endpoint", "services.py::build_invoice"],
+  },
+  affected_test_functions: {
+    direct: ["tests/test_pricing.py::test_calculate_tax"],
+    indirect: [],
+    all: ["tests/test_pricing.py::test_calculate_tax"],
+  },
+  summary_counts: {
+    changed_files: 2,
+    changed_functions: 3,
+    changed_classes: 1,
+    affected_application_functions: 2,
+    affected_test_functions: 1,
+    total_affected_symbols: 3,
+    affected_routes: 1,
+    unique_background_jobs: 1,
+    functions_without_static_test_connection: 1,
+  },
+  affected_files: ["api.py", "audit.py", "jobs.py", "services.py", "tests/test_pricing.py"],
+  importing_files: ["audit.py", "services.py"],
+  affected_routes: [
+    {
+      file_path: "api.py",
+      function: "checkout_endpoint",
+      node_id: "api.py::checkout_endpoint",
+      method: "POST",
+      path: "/checkout",
+      line: 5,
+    },
+  ],
+  affected_background_jobs: [
+    {
+      file_path: "jobs.py",
+      function: "send_receipt_email",
+      node_id: "jobs.py::send_receipt_email",
+      kind: "@shared_task",
+      line: 4,
+      registration_mechanisms: ["@shared_task"],
+      execution_contexts: [
+        {
+          caller: "api.py::checkout_endpoint",
+          mechanism: "add_task()",
+          file_path: "api.py",
+          line: 8,
+        },
+      ],
+    },
+  ],
+  related_tests: ["tests/test_pricing.py::test_calculate_tax"],
+  functions_without_static_test_connection: ["pricing.py::apply_loyalty_discount"],
+  dependency_paths: [
+    {
+      target: "api.py::checkout_endpoint",
+      category: "affected_function",
+      relationship_kind: "static_call",
+      path: ["api.py::checkout_endpoint", "services.py::build_invoice", "pricing.py::calculate_tax"],
+      reason: "Static call path: api.py::checkout_endpoint -> services.py::build_invoice -> pricing.py::calculate_tax",
+    },
+    {
+      target: "tests/test_pricing.py::test_calculate_tax",
+      category: "related_test",
+      relationship_kind: "static_call",
+      path: ["tests/test_pricing.py::test_calculate_tax", "pricing.py::calculate_tax"],
+      reason: "Static call path: tests/test_pricing.py::test_calculate_tax -> pricing.py::calculate_tax",
+    },
+    {
+      target: "audit.py",
+      category: "importing_file",
+      relationship_kind: "heuristic_import",
+      path: ["audit.py", "pricing.py"],
+      reason: "File-level import heuristic: 'audit.py' imports pricing.py.",
+    },
+  ],
+  graph: {
+    nodes: [
+      { id: "pricing.py::calculate_tax", file_path: "pricing.py", name: "calculate_tax", role: "changed", symbol_type: "function", status: "modified", historical: false },
+      { id: "pricing.py::legacy_fee", file_path: "pricing.py", name: "legacy_fee", role: "deleted", symbol_type: "function", status: "deleted", historical: true },
+      { id: "models.py::Order", file_path: "models.py", name: "Order", role: "changed", symbol_type: "class", status: "modified", historical: false },
+      { id: "api.py::checkout_endpoint", file_path: "api.py", name: "checkout_endpoint", role: "affected", symbol_type: "function", status: "affected", historical: false },
+      { id: "tests/test_pricing.py::test_calculate_tax", file_path: "tests/test_pricing.py", name: "test_calculate_tax", role: "related_test", symbol_type: "function", status: "related_test", historical: false },
+      { id: "audit.py::get_module_name", file_path: "audit.py", name: "get_module_name", role: "normal", symbol_type: "function", status: "normal", historical: false },
+    ],
+    edges: [
+      { source: "api.py::checkout_endpoint", target: "pricing.py::calculate_tax" },
+      { source: "tests/test_pricing.py::test_calculate_tax", target: "pricing.py::calculate_tax" },
+    ],
+    edge_details: [
+      {
+        source: "api.py::checkout_endpoint",
+        target: "pricing.py::calculate_tax",
+        relationship_type: "static_call",
+        evidence: "api.py line 6: calls calculate_tax(...)",
+        historical: false,
+      },
+      {
+        source: "tests/test_pricing.py::test_calculate_tax",
+        target: "pricing.py::calculate_tax",
+        relationship_type: "static_call",
+        evidence: "tests/test_pricing.py line 4: calls calculate_tax(...)",
+        historical: false,
+      },
+    ],
+  },
+  recommended_actions: [
+    "Review and add test coverage for changed function(s) with no detected static test connection: pricing.py::apply_loyalty_discount.",
+  ],
+  warnings: ["1 changed function(s) have no detected static connection from any test function."],
+  limitations: ["Related tests reflect static call reachability from test_* functions, not proven runtime test execution or code coverage."],
+  report_markdown:
+    "# REACH Code Impact Analysis Report\n\n- **Repository:** `reach-demo`\n## Summary\n- **Changed functions:** 3\n",
+  review_comment:
+    "### REACH Static Impact Review\n\n**Changes:** 1 added, 1 modified, 1 deleted function(s)\n",
+};
+
+function mockApiResponses({ analyzeOk = true } = {}) {
+  global.fetch = vi.fn((url) => {
+    if (url.endsWith("/health")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ status: "ok", service: "REACH", version: "0.1.0" }),
+      });
+    }
+    if (url.endsWith("/repositories")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ repositories: ["c:\\repos\\reach-demo"] }),
+      });
+    }
+    if (url.includes("/branches")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          repo_path: "c:\\repos\\reach-demo",
+          branches: ["main", "feature/tax"],
+          recent_commits: [{ sha: "abc1234", message: "Update tax" }],
+        }),
+      });
+    }
+    if (url.includes("/github/pulls")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          repo: "octocat/billing-app",
+          pull_requests: [
+            {
+              number: 7,
+              title: "Update tax rate",
+              state: "open",
+              author: "octocat",
+              base_ref: "main",
+              head_ref: "feature/tax",
+              html_url: "https://github.com/octocat/billing-app/pull/7",
+            },
+          ],
+        }),
+      });
+    }
+    if (url.endsWith("/github/analyze")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          ...SAMPLE_REPORT,
+          repo_path: "github://octocat/billing-app",
+          repo_name: "octocat/billing-app",
+          pull_request: {
+            number: 7,
+            title: "Update tax rate",
+            state: "open",
+            author: "octocat",
+            base_ref: "main",
+            head_ref: "feature/tax",
+            html_url: "https://github.com/octocat/billing-app/pull/7",
+          },
+        }),
+      });
+    }
+    if (url.endsWith("/analyze")) {
+      if (!analyzeOk) {
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({ detail: "Git command failed: bad revision" }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => SAMPLE_REPORT,
+      });
+    }
+    return Promise.reject(new Error(`Unexpected URL: ${url}`));
+  });
+}
+
+describe("REACH Dashboard App", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("supports one-click demo analysis and navigates all result tabs", async () => {
+    mockApiResponses({ analyzeOk: true });
+
+    render(<App />);
+    expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Repository Path")).toHaveValue("c:\\repos\\reach-demo");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Demo Analysis" }));
+
+    // Overview tab
+    expect(await screen.findByText("/checkout")).toBeInTheDocument();
+    expect(screen.getByText("jobs.py::send_receipt_email")).toBeInTheDocument();
+    expect(screen.getByText(/Dispatched via add_task\(\) in api\.py::checkout_endpoint/)).toBeInTheDocument();
+
+    // Changed Symbols tab + search filter
+    fireEvent.click(screen.getByRole("tab", { name: "Changed Symbols" }));
+    expect(screen.getByText("models.py::Order")).toBeInTheDocument();
+    expect(screen.getByText("pricing.py::legacy_fee")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter symbols"), {
+      target: { value: "Order" },
+    });
+    expect(screen.getByText("models.py::Order")).toBeInTheDocument();
+    expect(screen.queryByText("pricing.py::legacy_fee")).not.toBeInTheDocument();
+
+    // Impact Graph tab + zoom + node inspector + toggle
+    fireEvent.click(screen.getByRole("tab", { name: "Impact Graph" }));
+    expect(screen.getByRole("img", { name: "Code dependency graph" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Graph node models.py::Order" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Graph node pricing.py::legacy_fee" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(screen.getByText("115%")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Fit to View" }));
+    expect(screen.getByText("100%")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Graph node api.py::checkout_endpoint" }));
+    expect(screen.getByText(/Selected Node:/)).toBeInTheDocument();
+    expect(screen.getByText("api.py line 6: calls calculate_tax(...)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Show unchanged functions"));
+    expect(screen.queryByRole("button", { name: "Graph node audit.py::get_module_name" })).not.toBeInTheDocument();
+
+    // Tests tab
+    fireEvent.click(screen.getByRole("tab", { name: "Tests" }));
+    expect(screen.getByText("tests/test_pricing.py::test_calculate_tax")).toBeInTheDocument();
+    expect(screen.getByText("pricing.py::apply_loyalty_discount")).toBeInTheDocument();
+
+    // Review Report tab (Rendered, Raw Markdown, PR Review Comment)
+    fireEvent.click(screen.getByRole("tab", { name: "Review Report" }));
+    expect(screen.getByLabelText("Rendered impact report")).toHaveTextContent("reach-demo");
+    fireEvent.click(screen.getByRole("button", { name: "Raw Markdown" }));
+    expect(screen.getByLabelText("Generated Markdown impact report")).toHaveTextContent("# REACH Code Impact Analysis Report");
+    fireEvent.click(screen.getByRole("button", { name: "PR Review Comment" }));
+    expect(screen.getByLabelText("Generated Markdown impact report")).toHaveTextContent("### REACH Static Impact Review");
+  });
+
+  it("shows a clear error banner when /analyze fails", async () => {
+    mockApiResponses({ analyzeOk: false });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Repository Path")).toHaveValue("c:\\repos\\reach-demo");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Impact" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Git command failed: bad revision"
+    );
+  });
+
+  it("supports GitHub Pull Request mode to load and analyze PRs", async () => {
+    mockApiResponses({ analyzeOk: true });
+
+    render(<App />);
+    expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "GitHub PR" }));
+
+    const repoInput = screen.getByLabelText("GitHub Repository (owner/repo)");
+    fireEvent.change(repoInput, { target: { value: "octocat/billing-app" } });
+    fireEvent.click(screen.getByRole("button", { name: "Load PRs" }));
+
+    expect(await screen.findByDisplayValue("7")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Pull Request" }));
+
+    expect(await screen.findByText(/PR #7: Update tax rate/)).toBeInTheDocument();
+    expect(screen.getByText("/checkout")).toBeInTheDocument();
+  });
+});
