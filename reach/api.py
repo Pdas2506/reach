@@ -1,6 +1,7 @@
 """FastAPI backend application exposing REACH's code impact analysis API."""
 
 from collections import defaultdict, deque
+import logging
 from pathlib import Path
 import re
 import threading
@@ -12,7 +13,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from reach.config import (
+    AnalysisTimeoutError,
     DEMO_REPO_ALIAS,
+    get_analysis_timeout_seconds,
     get_cors_origins,
     get_max_file_bytes,
     get_max_repo_python_files,
@@ -95,11 +98,21 @@ def _sanitize_error_detail(message, redact_paths=False):
     return HOST_PATH_PATTERN.sub("[redacted-path]", text)
 
 
+logger = logging.getLogger("uvicorn.error")
+
+
 def _run_with_http_errors(action, redact_paths=False):
     """Run a backend action and translate domain errors into HTTP responses."""
     try:
         return action()
+    except AnalysisTimeoutError as error:
+        logger.warning("REACH request timed out: %s", error)
+        raise HTTPException(
+            status_code=504,
+            detail=_sanitize_error_detail(error, redact_paths=redact_paths),
+        )
     except AnalysisBusyError as error:
+        logger.warning("REACH request rejected (capacity busy): %s", error)
         raise HTTPException(
             status_code=503,
             detail=str(error),
@@ -122,6 +135,7 @@ def _run_with_http_errors(action, redact_paths=False):
         status = 422 if "Unsupported repository language" in detail else 400
         raise HTTPException(status_code=status, detail=detail)
     except RuntimeError as error:
+        logger.warning("REACH runtime error: %s", _sanitize_error_detail(error, redact_paths=True))
         raise HTTPException(
             status_code=400,
             detail=_sanitize_error_detail(error, redact_paths=redact_paths),
@@ -129,6 +143,7 @@ def _run_with_http_errors(action, redact_paths=False):
     except HTTPException:
         raise
     except Exception:
+        logger.exception("Unhandled error during REACH API request")
         raise HTTPException(
             status_code=500,
             detail="Unexpected internal error during impact analysis.",
@@ -334,6 +349,7 @@ def create_app(
                 str(validated_repo),
                 request.base_ref,
                 request.target_ref,
+                deadline=time.monotonic() + get_analysis_timeout_seconds(),
             )
             return _build_analyze_response(
                 repo_path=DEMO_REPO_ALIAS if is_public else str(validated_repo),

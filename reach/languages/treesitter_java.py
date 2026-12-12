@@ -110,8 +110,9 @@ def analyze_java(source_code, file_path=None):
             seen_calls.add(key)
             result["calls"].append({"caller": caller, "callee": callee, "line": line})
 
-    def walk(node, current_fn=None, current_class=None, class_route_prefix=""):
-        nonlocal package_name
+    stack = [(tree.root_node, None, None, "")]
+    while stack:
+        node, current_fn, current_class, class_route_prefix = stack.pop()
 
         if node.type == "package_declaration":
             for child in node.named_children:
@@ -197,14 +198,9 @@ def analyze_java(source_code, file_path=None):
                                         "line": node.start_point.row + 1,
                                     })
 
-                for child in node.children:
-                    walk(
-                        child,
-                        current_fn=current_fn,
-                        current_class=cls_name,
-                        class_route_prefix=prefix,
-                    )
-                return
+                for child in reversed(node.children):
+                    stack.append((child, current_fn, cls_name, prefix))
+                continue
 
         if node.type in {"method_declaration", "constructor_declaration"}:
             name_node = node.child_by_field_name("name")
@@ -234,14 +230,9 @@ def analyze_java(source_code, file_path=None):
                 if m_name.startswith("test"):
                     test_fn_set.add(m_name)
 
-                for child in node.children:
-                    walk(
-                        child,
-                        current_fn=m_name,
-                        current_class=current_class,
-                        class_route_prefix=class_route_prefix,
-                    )
-                return
+                for child in reversed(node.children):
+                    stack.append((child, m_name, current_class, class_route_prefix))
+                continue
 
         if node.type == "method_invocation" and current_fn:
             m_node = node.child_by_field_name("name")
@@ -255,15 +246,9 @@ def analyze_java(source_code, file_path=None):
                 if type_name:
                     add_call(current_fn, type_name, node.start_point.row + 1)
 
-        for child in node.children:
-            walk(
-                child,
-                current_fn=current_fn,
-                current_class=current_class,
-                class_route_prefix=class_route_prefix,
-            )
+        for child in reversed(node.children):
+            stack.append((child, current_fn, current_class, class_route_prefix))
 
-    walk(tree.root_node)
     if package_name:
         result["package"] = package_name
     result["test_functions"] = sorted(test_fn_set)

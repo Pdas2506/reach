@@ -233,7 +233,10 @@ def analyze_js_ts(source_code, language="JavaScript", file_path=None):
             seen_calls.add(key)
             result["calls"].append({"caller": caller, "callee": callee, "line": line})
 
-    def walk(node, current_fn=None, current_class=None):
+    stack = [(tree.root_node, None, None)]
+    while stack:
+        node, current_fn, current_class = stack.pop()
+
         if node.type in {"import_statement", "export_statement"}:
             _extract_imports_from_node(node, source_bytes, result["imports"], result["import_details"])
 
@@ -242,12 +245,11 @@ def analyze_js_ts(source_code, language="JavaScript", file_path=None):
             if name_node is not None:
                 fn_name = _node_text(source_bytes, name_node)
                 add_function(fn_name, node)
-                if fn_name.startswith("test_") or fn_name.startswith("test"):
-                    if fn_name.startswith("test_"):
-                        test_fn_set.add(fn_name)
-                for child in node.children:
-                    walk(child, current_fn=fn_name, current_class=current_class)
-                return
+                if fn_name.startswith("test_"):
+                    test_fn_set.add(fn_name)
+                for child in reversed(node.children):
+                    stack.append((child, fn_name, current_class))
+                continue
 
         if node.type in {"class_declaration", "abstract_class_declaration"}:
             name_node = node.child_by_field_name("name") or _child_by_type(
@@ -285,9 +287,9 @@ def analyze_js_ts(source_code, language="JavaScript", file_path=None):
                                         "line": node.start_point.row + 1,
                                     })
 
-                for child in node.children:
-                    walk(child, current_fn=current_fn, current_class=cls_name)
-                return
+                for child in reversed(node.children):
+                    stack.append((child, current_fn, cls_name))
+                continue
 
         if node.type in {"interface_declaration", "type_alias_declaration", "enum_declaration"}:
             name_node = node.child_by_field_name("name") or _child_by_type(
@@ -303,9 +305,9 @@ def analyze_js_ts(source_code, language="JavaScript", file_path=None):
             if name_node is not None:
                 m_name = _node_text(source_bytes, name_node)
                 add_function(m_name, node)
-                for child in node.children:
-                    walk(child, current_fn=m_name, current_class=current_class)
-                return
+                for child in reversed(node.children):
+                    stack.append((child, m_name, current_class))
+                continue
 
         if node.type == "variable_declarator":
             name_node = node.child_by_field_name("name")
@@ -320,8 +322,8 @@ def analyze_js_ts(source_code, language="JavaScript", file_path=None):
                 add_function(fn_name, node)
                 if fn_name.startswith("test_"):
                     test_fn_set.add(fn_name)
-                walk(value_node, current_fn=fn_name, current_class=current_class)
-                return
+                stack.append((value_node, fn_name, current_class))
+                continue
 
         if node.type == "call_expression":
             # Detect require("./module")
@@ -347,8 +349,8 @@ def analyze_js_ts(source_code, language="JavaScript", file_path=None):
                 test_name, cb_node = test_info
                 add_function(test_name, node)
                 test_fn_set.add(test_name)
-                walk(cb_node, current_fn=test_name, current_class=current_class)
-                return
+                stack.append((cb_node, test_name, current_class))
+                continue
 
             # Detect Express/Fastify route handler registration
             route_info = _extract_route_from_call(node, source_bytes, current_fn)
@@ -393,9 +395,8 @@ def analyze_js_ts(source_code, language="JavaScript", file_path=None):
                 if tag_name and tag_name[0].isupper():
                     add_call(current_fn, tag_name, node.start_point.row + 1)
 
-        for child in node.children:
-            walk(child, current_fn=current_fn, current_class=current_class)
+        for child in reversed(node.children):
+            stack.append((child, current_fn, current_class))
 
-    walk(tree.root_node)
     result["test_functions"] = sorted(test_fn_set)
     return result

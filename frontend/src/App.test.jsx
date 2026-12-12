@@ -488,4 +488,37 @@ describe("REACH Dashboard App", () => {
     expect(screen.getByText("assets/trust.webp")).toBeInTheDocument();
     expect(screen.getByText(/24 file\(s\) scanned/)).toBeInTheDocument();
   });
+
+  it("allows cancelling an in-flight analysis and shows elapsed progress cleanly", async () => {
+    mockApiResponses({ analyzeOk: true, publicMode: true });
+    const origFetch = global.fetch;
+    global.fetch = vi.fn((url, opts) => {
+      if (url.endsWith("/github/analyze-repo")) {
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => {
+            const abortErr = new Error("Aborted");
+            abortErr.name = "AbortError";
+            reject(abortErr);
+          });
+        });
+      }
+      return origFetch(url, opts);
+    });
+
+    render(<App />);
+    expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("GitHub Repository URL"), {
+      target: { value: "https://github.com/Pdas2506/reach" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Repository" }));
+
+    expect(await screen.findByText(/Elapsed:/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Elapsed:/)).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Analyze Repository" })).toBeEnabled();
+  });
 });

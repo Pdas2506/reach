@@ -392,9 +392,17 @@ button:disabled {
 .loading-panel {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
   color: #d1d5db;
   font-size: 0.9rem;
+}
+
+.loading-text-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
 }
 
 .spinner {

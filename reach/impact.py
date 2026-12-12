@@ -6,6 +6,7 @@ from reach.analyzer import analyze_repository, find_repo_files, read_python_file
 from reach.config import get_max_repo_python_files
 from reach.git_diff import (
     analyze_multilang_repository_at_ref,
+    check_deadline,
     detect_changed_symbols,
     list_repo_files_at_ref,
     map_changes_to_graph,
@@ -773,23 +774,38 @@ def _analyze_working_tree_multilang(repo_path):
     return analyses, all_files
 
 
-def analyze_impact(repo_path, base_ref, target_ref="HEAD"):
+def analyze_impact(repo_path, base_ref, target_ref="HEAD", deadline=None):
     """Run multi-language impact analysis on a Git repository strictly at base_ref and target_ref."""
+    check_deadline(deadline)
     if target_ref is None:
         repo_analyses, repo_file_paths = _analyze_working_tree_multilang(repo_path)
     else:
-        repo_analyses = analyze_multilang_repository_at_ref(repo_path, target_ref)
+        repo_analyses = analyze_multilang_repository_at_ref(
+            repo_path, target_ref, deadline=deadline
+        )
         repo_file_paths = list_repo_files_at_ref(repo_path, target_ref)
 
-    changes = detect_changed_symbols(repo_path, base_ref, target_ref, python_only=False)
+    check_deadline(deadline)
+    changes = detect_changed_symbols(
+        repo_path,
+        base_ref,
+        target_ref,
+        python_only=False,
+        target_analyses=repo_analyses,
+        deadline=deadline,
+    )
     changed_classes = changes.get(
         "changed_classes",
         {"added": [], "modified": [], "deleted": []},
     )
     has_deletions = bool(changes["deleted"] or changed_classes["deleted"])
+    check_deadline(deadline)
     base_analyses = (
-        analyze_multilang_repository_at_ref(repo_path, base_ref) if has_deletions else None
+        analyze_multilang_repository_at_ref(repo_path, base_ref, deadline=deadline)
+        if has_deletions
+        else None
     )
+    check_deadline(deadline)
 
     return compute_impact_report(
         repo_analyses,

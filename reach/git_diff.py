@@ -4,6 +4,7 @@ from pathlib import Path, PurePosixPath
 import os
 import re
 import subprocess
+import time
 
 from reach.analyzer import (
     IGNORED_DIRS,
@@ -13,6 +14,8 @@ from reach.analyzer import (
     read_python_file,
 )
 from reach.config import (
+    AnalysisTimeoutError,
+    get_analysis_timeout_seconds,
     get_git_timeout_seconds,
     get_max_file_bytes,
     get_max_git_output_bytes,
@@ -61,14 +64,33 @@ def _git_subprocess_env():
     return env
 
 
-def run_git_command(repo_path, args):
+def check_deadline(deadline):
+    """Raise AnalysisTimeoutError if monotonic deadline has been exceeded."""
+    if deadline is not None and time.monotonic() > deadline:
+        limit = get_analysis_timeout_seconds()
+        raise AnalysisTimeoutError(
+            f"Analysis timed out after exceeding the {limit:.0f}s budget."
+        )
+
+
+def remaining_timeout(deadline, fallback_timeout):
+    """Return effective subprocess timeout bounded by deadline."""
+    if deadline is None:
+        return fallback_timeout
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        check_deadline(deadline)
+    return min(float(fallback_timeout), max(0.1, remaining))
+
+
+def run_git_command(repo_path, args, timeout=None):
     """Run a bounded, non-interactive Git command inside repo_path."""
     path = Path(repo_path)
     if not path.exists() or not path.is_dir():
         raise FileNotFoundError(f"Repository folder not found: {repo_path}")
 
     command = ["git", "-c", "protocol.ext.allow=never", "-C", str(path)] + args
-    timeout = get_git_timeout_seconds()
+    effective_timeout = timeout if timeout is not None else get_git_timeout_seconds()
     try:
         result = subprocess.run(
             command,
@@ -76,11 +98,13 @@ def run_git_command(repo_path, args):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
+            timeout=effective_timeout,
             env=_git_subprocess_env(),
         )
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"Git command timed out after {timeout:.0f}s.")
+        raise AnalysisTimeoutError(
+            f"Git command timed out after {effective_timeout:.0f}s."
+        )
 
     if result.returncode != 0:
         error_message = result.stderr.strip() or "Unknown Git error"
@@ -93,7 +117,7 @@ def run_git_command(repo_path, args):
     return result.stdout
 
 
-def get_git_diff(repo_path, base_ref, target_ref=None):
+def get_git_diff(repo_path, base_ref, target_ref=None, deadline=None):
     """Get a zero-context unified diff between two Git commits or branches."""
     safe_base = validate_git_ref(base_ref)
     args = ["diff", "-U0", safe_base]
@@ -101,7 +125,11 @@ def get_git_diff(repo_path, base_ref, target_ref=None):
         args.append(validate_git_ref(target_ref))
     args.append("--")
 
-    return run_git_command(repo_path, args)
+    return run_git_command(
+        repo_path,
+        args,
+        timeout=remaining_timeout(deadline, get_git_timeout_seconds()),
+    )
 
 
 def _strip_diff_prefix(raw_path):
@@ -296,9 +324,17 @@ def _read_target_file_universal(repo_path, target_ref, file_path):
     return get_file_at_commit(repo_path, target_ref, file_path)
 
 
-def detect_changed_symbols(repo_path, base_ref, target_ref="HEAD", python_only=False):
+def detect_changed_symbols(
+    repo_path,
+    base_ref,
+    target_ref="HEAD",
+    python_only=False,
+    target_analyses=None,
+    deadline=None,
+):
     """Find changed files (all languages) plus added/modified/deleted AST symbols."""
-    diff_text = get_git_diff(repo_path, base_ref, target_ref)
+    check_deadline(deadline)
+    diff_text = get_git_diff(repo_path, base_ref, target_ref, deadline=deadline)
     changed_files = (
         parse_diff(diff_text) if python_only else parse_diff_all_files(diff_text)
     )
@@ -311,6 +347,7 @@ def detect_changed_symbols(repo_path, base_ref, target_ref="HEAD", python_only=F
     deleted_classes = []
     changed_file_details = []
 
+    ast_changes = []
     for file_change in changed_files:
         file_path = file_change["file_path"]
         status = file_change["status"]
@@ -327,31 +364,87 @@ def detect_changed_symbols(repo_path, base_ref, target_ref="HEAD", python_only=F
             "lines_deleted": len(file_change.get("old_lines", [])),
         })
 
-        if not ast_supported:
-            continue
+        if ast_supported:
+            ast_changes.append(file_change)
+
+    if not ast_changes:
+        return {
+            "changed_files": changed_files,
+            "changed_file_details": changed_file_details,
+            "added": [],
+            "modified": [],
+            "deleted": [],
+            "changed_classes": {"added": [], "modified": [], "deleted": []},
+        }
+
+    # Batch-read all needed base-revision and target-revision blobs once via git cat-file --batch.
+    safe_base = validate_git_ref(base_ref)
+    old_paths = []
+    for fc in ast_changes:
+        if fc["status"] != "added":
+            try:
+                old_paths.append(sanitize_relative_repo_path(fc["file_path"]))
+            except ValueError:
+                pass
+    old_blobs = read_blobs_at_ref(repo_path, safe_base, old_paths, deadline=deadline)
+
+    new_blobs = {}
+    cached_target = target_analyses or {}
+    if target_ref is not None:
+        safe_target = validate_git_ref(target_ref)
+        new_paths = []
+        for fc in ast_changes:
+            fp = fc["file_path"]
+            if fc["status"] != "deleted" and fp not in cached_target:
+                try:
+                    new_paths.append(sanitize_relative_repo_path(fp))
+                except ValueError:
+                    pass
+        if new_paths:
+            new_blobs = read_blobs_at_ref(repo_path, safe_target, new_paths, deadline=deadline)
+
+    for file_change in ast_changes:
+        check_deadline(deadline)
+        file_path = file_change["file_path"]
+        status = file_change["status"]
 
         try:
-            old_code = ""
             if status != "added":
-                old_code = get_file_at_commit(repo_path, base_ref, file_path)
+                old_code = old_blobs.get(file_path)
+                if old_code is None:
+                    old_parsed = {"functions": [], "classes": []}
+                else:
+                    old_parsed = analyze_source_for_file(file_path, old_code)
+            else:
+                old_parsed = {"functions": [], "classes": []}
 
-            new_code = ""
             if status != "deleted":
-                new_code = _read_target_file_universal(repo_path, target_ref, file_path)
+                if file_path in cached_target:
+                    new_parsed = cached_target[file_path]
+                else:
+                    if target_ref is None:
+                        new_code = read_python_file(Path(repo_path) / file_path)
+                    else:
+                        new_code = new_blobs.get(file_path)
+                    new_parsed = (
+                        analyze_source_for_file(file_path, new_code)
+                        if new_code is not None
+                        else {"functions": [], "classes": []}
+                    )
+            else:
+                new_parsed = {"functions": [], "classes": []}
 
-            result = classify_file_functions(
-                old_code,
-                new_code,
+            result = _classify_named_blocks(
+                old_parsed.get("functions", []),
+                new_parsed.get("functions", []),
                 file_change["old_lines"],
                 file_change["new_lines"],
-                file_path=file_path,
             )
-            class_result = classify_file_classes(
-                old_code,
-                new_code,
+            class_result = _classify_named_blocks(
+                old_parsed.get("classes", []),
+                new_parsed.get("classes", []),
                 file_change["old_lines"],
                 file_change["new_lines"],
-                file_path=file_path,
             )
         except ValueError:
             if file_path.endswith(".py"):
@@ -461,14 +554,14 @@ def list_supported_source_files_at_ref(repo_path, ref):
     return [fp for fp in list_repo_files_at_ref(repo_path, ref) if is_ast_supported_file(fp)]
 
 
-def _analyze_blobs_at_ref(repo_path, safe_ref, files, parse_fn):
-    """Read and parse repository blobs at safe_ref via bounded git cat-file --batch."""
+def read_blobs_at_ref(repo_path, safe_ref, files, deadline=None):
+    """Read raw decoded text blobs for files at safe_ref via one git cat-file --batch call."""
     if not files:
         return {}
 
     path = Path(repo_path)
     stdin_payload = "\n".join(f"{safe_ref}:{fp}" for fp in files) + "\n"
-    timeout = get_git_timeout_seconds()
+    timeout = remaining_timeout(deadline, get_git_timeout_seconds())
     try:
         proc = subprocess.run(
             ["git", "-c", "protocol.ext.allow=never", "-C", str(path), "cat-file", "--batch"],
@@ -478,7 +571,7 @@ def _analyze_blobs_at_ref(repo_path, safe_ref, files, parse_fn):
             env=_git_subprocess_env(),
         )
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"Git cat-file timed out after {timeout:.0f}s.")
+        raise AnalysisTimeoutError(f"Git cat-file timed out after {timeout:.0f}s.")
 
     if proc.returncode != 0:
         error_text = proc.stderr.decode("utf-8", errors="replace").strip()
@@ -491,8 +584,9 @@ def _analyze_blobs_at_ref(repo_path, safe_ref, files, parse_fn):
         raise ValueError("Git revision tree payload exceeds configured output size limit.")
 
     offset = 0
-    repo_analyses = {}
+    blobs = {}
     for file_path in files:
+        check_deadline(deadline)
         newline_idx = raw.find(b"\n", offset)
         if newline_idx == -1:
             break
@@ -512,22 +606,37 @@ def _analyze_blobs_at_ref(repo_path, safe_ref, files, parse_fn):
                     f"Python file '{file_path}' exceeds maximum allowed size ({max_file_bytes} bytes)."
                 )
             continue
-        source_code = content_bytes.decode("utf-8", errors="replace")
+        blobs[file_path] = content_bytes.decode("utf-8", errors="replace")
+
+    return blobs
+
+
+def _analyze_blobs_at_ref(repo_path, safe_ref, files, parse_fn, deadline=None):
+    """Read and parse repository blobs at safe_ref via bounded git cat-file --batch."""
+    blobs = read_blobs_at_ref(repo_path, safe_ref, files, deadline=deadline)
+    repo_analyses = {}
+    for file_path, source_code in blobs.items():
+        check_deadline(deadline)
         analysis = parse_fn(file_path, source_code)
         analysis["file_path"] = file_path
         repo_analyses[file_path] = analysis
-
     return repo_analyses
 
 
-def analyze_multilang_repository_at_ref(repo_path, ref):
+def analyze_multilang_repository_at_ref(repo_path, ref, deadline=None):
     """Analyze every AST-supported source file at ref without reading working tree."""
     safe_ref = validate_git_ref(ref)
     source_files = list_supported_source_files_at_ref(repo_path, safe_ref)
     max_files = get_max_repo_python_files()
     if len(source_files) > max_files:
         source_files = source_files[:max_files]
-    return _analyze_blobs_at_ref(repo_path, safe_ref, source_files, analyze_source_for_file)
+    return _analyze_blobs_at_ref(
+        repo_path,
+        safe_ref,
+        source_files,
+        analyze_source_for_file,
+        deadline=deadline,
+    )
 
 
 def analyze_repository_at_ref(repo_path, ref):

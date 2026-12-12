@@ -6,6 +6,10 @@ from pathlib import Path
 VALID_MODES = {"local", "public"}
 DEMO_REPO_ALIAS = "demo://reach-demo"
 
+
+class AnalysisTimeoutError(RuntimeError):
+    """Raised when an analysis exceeds its configured runtime budget."""
+
 DEFAULT_CORS_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   analyzeGitHubPullRequest,
   analyzeGitHubRepository,
@@ -53,8 +53,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState("overview");
   const [loading, setLoading] = useState(false);
   const [loadingStage, setLoadingStage] = useState("");
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState("");
   const [report, setReport] = useState(null);
+  const analysisAbortRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -190,45 +192,103 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (!loading) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const start = Date.now();
+    const interval = setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - start) / 1000));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [loading]);
+
+  useEffect(() => {
+    return () => {
+      if (analysisAbortRef.current) {
+        analysisAbortRef.current.abort();
+      }
+    };
+  }, []);
+
+  const startAnalysisController = () => {
+    if (analysisAbortRef.current) {
+      analysisAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    analysisAbortRef.current = controller;
+    return controller;
+  };
+
+  const handleCancelAnalysis = () => {
+    if (analysisAbortRef.current) {
+      analysisAbortRef.current.abort();
+      analysisAbortRef.current = null;
+    }
+    setLoading(false);
+    setLoadingStage("");
+  };
+
   const runLocalAnalysis = async (targetRepo, base, target) => {
+    const controller = startAnalysisController();
     setLoading(true);
     setLoadingStage(
       "Detecting repository languages, parsing ASTs, building dependency graph, and computing diff impact..."
     );
     setError("");
     try {
-      const result = await analyzeImpact({
-        repo_path: targetRepo,
-        base_ref: base,
-        target_ref: target || null,
-      });
+      const result = await analyzeImpact(
+        {
+          repo_path: targetRepo,
+          base_ref: base,
+          target_ref: target || null,
+        },
+        { signal: controller.signal }
+      );
       setReport(result);
+      setActiveTab("overview");
     } catch (err) {
-      setError(err.message || "Failed to run impact analysis.");
+      if (err?.name !== "CancelledError") {
+        setError(err.message || "Failed to run impact analysis.");
+      }
     } finally {
-      setLoading(false);
-      setLoadingStage("");
+      if (analysisAbortRef.current === controller) {
+        analysisAbortRef.current = null;
+        setLoading(false);
+        setLoadingStage("");
+      }
     }
   };
 
   const runGitHubRepoAnalysis = async (targetRepo, base, target) => {
+    const controller = startAnalysisController();
     setLoading(true);
     setLoadingStage(
       "Cloning public GitHub repository into an isolated temporary directory, parsing ASTs, and computing downstream impact..."
     );
     setError("");
     try {
-      const result = await analyzeGitHubRepository({
-        repo: targetRepo,
-        base_ref: base,
-        target_ref: target,
-      });
+      const result = await analyzeGitHubRepository(
+        {
+          repo: targetRepo,
+          base_ref: base,
+          target_ref: target,
+        },
+        { signal: controller.signal }
+      );
       setReport(result);
+      setActiveTab("overview");
     } catch (err) {
-      setError(err.message || "Failed to analyze public GitHub repository.");
+      if (err?.name !== "CancelledError") {
+        setError(err.message || "Failed to analyze public GitHub repository.");
+      }
     } finally {
-      setLoading(false);
-      setLoadingStage("");
+      if (analysisAbortRef.current === controller) {
+        analysisAbortRef.current = null;
+        setLoading(false);
+        setLoadingStage("");
+      }
     }
   };
 
@@ -247,6 +307,7 @@ export default function App() {
       return;
     }
 
+    const controller = startAnalysisController();
     setLoading(true);
     setLoadingStage(
       "Fetching pull request revisions, isolating fork/branch diffs, and mapping static test reachability..."
@@ -257,13 +318,19 @@ export default function App() {
       const payload = trimmedPrUrl
         ? { pr_url: trimmedPrUrl }
         : { repo: githubRepo.trim(), pr_number: Number(prNumber) };
-      const result = await analyzeGitHubPullRequest(payload);
+      const result = await analyzeGitHubPullRequest(payload, { signal: controller.signal });
       setReport(result);
+      setActiveTab("overview");
     } catch (err) {
-      setError(err.message || "Failed to run impact analysis.");
+      if (err?.name !== "CancelledError") {
+        setError(err.message || "Failed to run impact analysis.");
+      }
     } finally {
-      setLoading(false);
-      setLoadingStage("");
+      if (analysisAbortRef.current === controller) {
+        analysisAbortRef.current = null;
+        setLoading(false);
+        setLoadingStage("");
+      }
     }
   };
 
@@ -379,10 +446,24 @@ export default function App() {
         {loading && (
           <div className="panel loading-panel" role="status">
             <span className="spinner" aria-hidden="true" />
-            <span>
-              {loadingStage ||
-                "Detecting repository languages, parsing ASTs, building dependency graph, and computing diff impact..."}
-            </span>
+            <div className="loading-text-group">
+              <span>
+                {elapsedSeconds >= 8 && mode !== "local"
+                  ? "Parsing multi-language ASTs, building dependency graph, and tracing static test reachability..."
+                  : elapsedSeconds >= 3 && mode !== "local"
+                    ? "Extracting changed files and scanning repository symbols..."
+                    : loadingStage ||
+                      "Detecting repository languages, parsing ASTs, building dependency graph, and computing diff impact..."}
+              </span>
+              <span className="muted mono-sm">Elapsed: {elapsedSeconds}s</span>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={handleCancelAnalysis}
+            >
+              Cancel
+            </button>
           </div>
         )}
 

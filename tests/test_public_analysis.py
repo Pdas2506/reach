@@ -399,3 +399,35 @@ def test_concurrent_users_remain_isolated_and_semaphore_enforces_limit(tmp_path,
         with pytest.raises(AnalysisBusyError):
             with acquire_analysis_slot(wait_timeout=0.05):
                 pass
+
+
+def test_api_returns_504_on_analysis_timeout_and_detect_changed_respects_deadline(tmp_path):
+    from reach.config import AnalysisTimeoutError
+    from reach.git_diff import detect_changed_symbols
+
+    class FakeTimedOutGitHubClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def analyze_repository_comparison(self, repo, base_ref, target_ref):
+            raise AnalysisTimeoutError("Analysis timed out after exceeding the 60s budget.")
+
+    app = create_app(
+        mode="public",
+        github_client_factory=FakeTimedOutGitHubClient,
+        rate_limit_per_minute=0,
+    )
+    client = TestClient(app)
+    resp = client.post(
+        "/github/analyze-repo",
+        json={"repo": "https://github.com/org/slow", "base_ref": "main~1", "target_ref": "main"},
+    )
+    assert resp.status_code == 504
+    assert "timed out" in resp.json()["detail"].lower()
+
+    # Passing an already-expired deadline must fail fast without hanging
+    with pytest.raises(AnalysisTimeoutError):
+        detect_changed_symbols(str(tmp_path), "HEAD~1", "HEAD", deadline=0.0)

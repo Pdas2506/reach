@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import contextmanager
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -12,6 +13,7 @@ import threading
 import time
 
 from reach.config import (
+    AnalysisTimeoutError,
     get_analysis_timeout_seconds,
     get_clone_depth,
     get_clone_timeout_seconds,
@@ -20,11 +22,15 @@ from reach.config import (
     get_max_file_bytes,
 )
 from reach.git_diff import (
+    check_deadline,
     get_git_diff,
     list_repo_files_at_ref,
+    remaining_timeout,
     validate_git_ref,
 )
 from reach.impact import analyze_impact
+
+logger = logging.getLogger("uvicorn.error")
 
 
 class AnalysisBusyError(RuntimeError):
@@ -136,9 +142,10 @@ def _dir_size_bytes(directory):
     return total
 
 
-def _run_remote_git(args, repo_dir=None, timeout=None):
+def _run_remote_git(args, repo_dir=None, timeout=None, deadline=None):
     """Run a hardened Git CLI command cleanly with bounded timeout."""
-    effective_timeout = timeout if timeout is not None else get_clone_timeout_seconds()
+    base_timeout = timeout if timeout is not None else get_clone_timeout_seconds()
+    effective_timeout = remaining_timeout(deadline, base_timeout)
     command = _hardened_git_prefix(repo_dir=repo_dir) + args
     try:
         result = subprocess.run(
@@ -151,7 +158,7 @@ def _run_remote_git(args, repo_dir=None, timeout=None):
             env=_hardened_git_env(),
         )
     except subprocess.TimeoutExpired:
-        raise RuntimeError(
+        raise AnalysisTimeoutError(
             f"Remote Git operation timed out after {effective_timeout:.0f}s."
         )
 
@@ -200,27 +207,31 @@ def list_remote_branches(owner, repo):
     return sorted(set(branches))
 
 
-def _resolve_commit_in_clone(repo_dir, ref):
+def _resolve_commit_in_clone(repo_dir, ref, deadline=None):
     """Resolve a branch, origin/branch, or commit SHA inside an isolated clone."""
     safe_ref = validate_git_ref(ref)
     for candidate in (f"{safe_ref}^{{commit}}", f"origin/{safe_ref}^{{commit}}"):
-        proc = subprocess.run(
-            _hardened_git_prefix(repo_dir=repo_dir) + ["rev-parse", "--verify", "--quiet", candidate],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10.0,
-            env=_hardened_git_env(),
-        )
+        timeout = remaining_timeout(deadline, 10.0)
+        try:
+            proc = subprocess.run(
+                _hardened_git_prefix(repo_dir=repo_dir) + ["rev-parse", "--verify", "--quiet", candidate],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                env=_hardened_git_env(),
+            )
+        except subprocess.TimeoutExpired:
+            raise AnalysisTimeoutError(f"Git revision lookup timed out after {timeout:.0f}s.")
         if proc.returncode == 0 and proc.stdout.strip():
             return proc.stdout.strip()
     return None
 
 
-def _ensure_revision_available(repo_dir, url, ref, depth):
+def _ensure_revision_available(repo_dir, url, ref, depth, deadline=None):
     """Ensure ref (branch or commit SHA) is fetched and resolved to a commit SHA."""
-    resolved = _resolve_commit_in_clone(repo_dir, ref)
+    resolved = _resolve_commit_in_clone(repo_dir, ref, deadline=deadline)
     if resolved:
         return resolved
 
@@ -230,18 +241,23 @@ def _ensure_revision_available(repo_dir, url, ref, depth):
         ["fetch", "--depth", str(depth), url, safe_ref],
         ["fetch", "--depth", "1", url, safe_ref],
     ):
-        proc = subprocess.run(
-            _hardened_git_prefix(repo_dir=repo_dir) + fetch_args,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=get_clone_timeout_seconds(),
-            env=_hardened_git_env(),
-        )
+        timeout = remaining_timeout(deadline, get_clone_timeout_seconds())
+        try:
+            proc = subprocess.run(
+                _hardened_git_prefix(repo_dir=repo_dir) + fetch_args,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                env=_hardened_git_env(),
+            )
+        except subprocess.TimeoutExpired:
+            raise AnalysisTimeoutError(f"Remote Git fetch timed out after {timeout:.0f}s.")
         if proc.returncode == 0:
-            resolved = _resolve_commit_in_clone(repo_dir, safe_ref) or _resolve_commit_in_clone(
-                repo_dir, "FETCH_HEAD"
+            resolved = (
+                _resolve_commit_in_clone(repo_dir, safe_ref, deadline=deadline)
+                or _resolve_commit_in_clone(repo_dir, "FETCH_HEAD", deadline=deadline)
             )
             if resolved:
                 return resolved
@@ -257,13 +273,16 @@ def _check_empty_target_tree(repo_dir, target_commit):
     return len(tree_files)
 
 
-def _check_deadline(started_at):
+def _check_deadline(started_at, deadline=None):
+    if deadline is not None:
+        check_deadline(deadline)
+        return
     limit = get_analysis_timeout_seconds()
     if time.monotonic() - started_at > limit:
-        raise RuntimeError(f"Analysis timed out after exceeding the {limit:.0f}s budget.")
+        raise AnalysisTimeoutError(f"Analysis timed out after exceeding the {limit:.0f}s budget.")
 
 
-def _clone_bare_no_checkout(url, repo_dir, depth):
+def _clone_bare_no_checkout(url, repo_dir, depth, deadline=None):
     """Clone safely with zero working-tree checkout and size/blob limits."""
     max_blob_bytes = get_max_file_bytes()
     _run_remote_git(
@@ -278,6 +297,7 @@ def _clone_bare_no_checkout(url, repo_dir, depth):
             str(repo_dir),
         ],
         timeout=get_clone_timeout_seconds(),
+        deadline=deadline,
     )
     clone_size = _dir_size_bytes(repo_dir)
     max_clone_bytes = get_max_clone_bytes()
@@ -293,41 +313,76 @@ def analyze_remote_repository(owner, repo, base_ref, target_ref):
     safe_base = validate_git_ref(base_ref)
     safe_target = validate_git_ref(target_ref)
     started_at = time.monotonic()
+    deadline = started_at + get_analysis_timeout_seconds()
     depth = get_clone_depth()
     url = canonical_github_git_url(owner, repo)
 
     with acquire_analysis_slot(), isolated_temp_dir(prefix="reach-repo-") as tmp_root:
         repo_dir = tmp_root / "repo"
-        _clone_bare_no_checkout(url, repo_dir, depth=depth)
-        _check_deadline(started_at)
+        t_clone_start = time.monotonic()
+        _clone_bare_no_checkout(url, repo_dir, depth=depth, deadline=deadline)
+        t_clone = time.monotonic() - t_clone_start
+        _check_deadline(started_at, deadline=deadline)
 
         # Fetch target first (so relative refs like HEAD~1 work if target is a branch/SHA)
-        target_commit = _ensure_revision_available(repo_dir, url, safe_target, depth=depth)
-        base_commit = _resolve_commit_in_clone(repo_dir, safe_base)
+        t_rev_start = time.monotonic()
+        target_commit = _ensure_revision_available(
+            repo_dir, url, safe_target, depth=depth, deadline=deadline
+        )
+        base_commit = _resolve_commit_in_clone(repo_dir, safe_base, deadline=deadline)
         if base_commit is None and "~" not in safe_base and "^" not in safe_base:
-            base_commit = _ensure_revision_available(repo_dir, url, safe_base, depth=depth)
+            base_commit = _ensure_revision_available(
+                repo_dir, url, safe_base, depth=depth, deadline=deadline
+            )
         elif base_commit is None:
             # Handle relative ref like <branch>~1 by deepening once if shallow boundary hit.
-            _run_remote_git(["fetch", "--deepen", str(depth), url], repo_dir=repo_dir)
-            base_commit = _resolve_commit_in_clone(repo_dir, safe_base)
+            _run_remote_git(
+                ["fetch", "--deepen", str(depth), url],
+                repo_dir=repo_dir,
+                deadline=deadline,
+            )
+            base_commit = _resolve_commit_in_clone(repo_dir, safe_base, deadline=deadline)
             if base_commit is None:
                 raise ValueError(
-                    f"Base revision '{safe_base}' could not be resolved within history limits."
+                    f"Base revision '{safe_base}' could not be resolved. "
+                    "The branch may have fewer commits than requested or lie beyond shallow history limits."
                 )
 
         # Verify diff works; if shallow grafts prevent diffing two branches, deepen once cleanly.
         try:
-            get_git_diff(repo_dir, base_commit, target_commit)
+            get_git_diff(repo_dir, base_commit, target_commit, deadline=deadline)
+        except AnalysisTimeoutError:
+            raise
         except RuntimeError:
-            _run_remote_git(["fetch", "--deepen", str(depth), url], repo_dir=repo_dir)
-            get_git_diff(repo_dir, base_commit, target_commit)
+            _run_remote_git(
+                ["fetch", "--deepen", str(depth), url],
+                repo_dir=repo_dir,
+                deadline=deadline,
+            )
+            get_git_diff(repo_dir, base_commit, target_commit, deadline=deadline)
+        t_rev = time.monotonic() - t_rev_start
 
-        _check_deadline(started_at)
+        _check_deadline(started_at, deadline=deadline)
         extra_warnings = []
         _check_empty_target_tree(repo_dir, target_commit)
-        _check_deadline(started_at)
+        _check_deadline(started_at, deadline=deadline)
 
-        report = analyze_impact(str(repo_dir), base_commit, target_commit)
+        t_impact_start = time.monotonic()
+        report = analyze_impact(str(repo_dir), base_commit, target_commit, deadline=deadline)
+        t_impact = time.monotonic() - t_impact_start
+        total = time.monotonic() - started_at
+        logger.info(
+            "REACH remote repo %s/%s (%s..%s): clone=%.2fs rev=%.2fs impact=%.2fs total=%.2fs files=%d",
+            owner,
+            repo,
+            safe_base,
+            safe_target,
+            t_clone,
+            t_rev,
+            t_impact,
+            total,
+            len(report.get("changed_files", [])),
+        )
         if extra_warnings:
             report["warnings"] = list(dict.fromkeys(extra_warnings + report.get("warnings", [])))
         return {
@@ -349,21 +404,30 @@ def analyze_remote_pull_request(owner, repo, pr_metadata):
     head_ref_label = pr_metadata["head_ref"]
 
     started_at = time.monotonic()
+    deadline = started_at + get_analysis_timeout_seconds()
     depth = get_clone_depth()
     url = canonical_github_git_url(owner, repo)
 
     with acquire_analysis_slot(), isolated_temp_dir(prefix="reach-pr-") as tmp_root:
         repo_dir = tmp_root / "repo"
-        _clone_bare_no_checkout(url, repo_dir, depth=depth)
-        _check_deadline(started_at)
+        t_clone_start = time.monotonic()
+        _clone_bare_no_checkout(url, repo_dir, depth=depth, deadline=deadline)
+        t_clone = time.monotonic() - t_clone_start
+        _check_deadline(started_at, deadline=deadline)
 
         # GitHub exposes every PR head (including cross-repo forks) at refs/pull/<pr>/head
+        t_rev_start = time.monotonic()
         _run_remote_git(
             ["fetch", "--depth", str(depth), url, f"refs/pull/{pr_number}/head"],
             repo_dir=repo_dir,
+            deadline=deadline,
         )
-        pr_head_commit = _resolve_commit_in_clone(repo_dir, "FETCH_HEAD") or head_sha
-        pr_base_commit = _ensure_revision_available(repo_dir, url, base_sha, depth=depth)
+        pr_head_commit = (
+            _resolve_commit_in_clone(repo_dir, "FETCH_HEAD", deadline=deadline) or head_sha
+        )
+        pr_base_commit = _ensure_revision_available(
+            repo_dir, url, base_sha, depth=depth, deadline=deadline
+        )
 
         # Prefer merge-base when available so unrelated main commits don't pollute PR impact.
         merge_base_proc = subprocess.run(
@@ -373,7 +437,7 @@ def analyze_remote_pull_request(owner, repo, pr_metadata):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10.0,
+            timeout=remaining_timeout(deadline, 10.0),
             env=_hardened_git_env(),
         )
         effective_base = (
@@ -381,8 +445,9 @@ def analyze_remote_pull_request(owner, repo, pr_metadata):
             if merge_base_proc.returncode == 0 and merge_base_proc.stdout.strip()
             else pr_base_commit
         )
+        t_rev = time.monotonic() - t_rev_start
 
-        _check_deadline(started_at)
+        _check_deadline(started_at, deadline=deadline)
         extra_warnings = []
         if pr_metadata.get("is_fork"):
             extra_warnings.append(
@@ -390,9 +455,25 @@ def analyze_remote_pull_request(owner, repo, pr_metadata):
                 f"{pr_number}/head was inspected safely without code execution."
             )
         _check_empty_target_tree(repo_dir, pr_head_commit)
-        _check_deadline(started_at)
+        _check_deadline(started_at, deadline=deadline)
 
-        report = analyze_impact(str(repo_dir), effective_base, pr_head_commit)
+        t_impact_start = time.monotonic()
+        report = analyze_impact(
+            str(repo_dir), effective_base, pr_head_commit, deadline=deadline
+        )
+        t_impact = time.monotonic() - t_impact_start
+        total = time.monotonic() - started_at
+        logger.info(
+            "REACH remote PR %s/%s#%s: clone=%.2fs rev=%.2fs impact=%.2fs total=%.2fs files=%d",
+            owner,
+            repo,
+            pr_number,
+            t_clone,
+            t_rev,
+            t_impact,
+            total,
+            len(report.get("changed_files", [])),
+        )
         if extra_warnings:
             report["warnings"] = list(dict.fromkeys(extra_warnings + report.get("warnings", [])))
         return {
