@@ -1,37 +1,35 @@
 # REACH – Intelligent Code Impact Analysis Tool
 
-REACH is a static code impact analysis tool for Python repositories. It inspects changes between Git commits/branches or GitHub Pull Requests using Python's `ast` module and NetworkX dependency graphs, explaining which functions, classes, files, web routes, background jobs, and tests may be affected—and why.
+REACH is a public-ready static code impact analysis platform for Python repositories. Visitors can submit any **public GitHub repository URL** (comparing branches or commit SHAs) or **GitHub pull request URL** (including fork PRs) directly in the browser—or run in `local` mode during desktop development—without ever executing analyzed repository code.
 
 ---
 
 ## Features
 
-- **Local Git & GitHub Pull Request Analysis:** Compare local Git commits/branches (`HEAD~1` vs `HEAD`, branch names, or commit SHAs) or analyze public/authenticated GitHub Pull Requests via REST API.
-- **Revision-Isolated AST Parsing:** Reads Python source trees directly from the selected Git revisions (`git cat-file --batch` / snapshot archives), never executing analyzed repository code and isolating historical comparisons from uncommitted local edits.
-- **Function & Class Change Detection:** Identifies added, modified, and deleted functions (`def` / `async def`) and classes, including historical base-revision symbol nodes for deleted code.
-- **Multi-File Dependency Graph:** Builds a NetworkX call & inheritance graph resolving same-file calls, absolute imports, relative imports, `src/` layouts, and `__init__.py` package re-exports.
-- **Direct & Indirect Impact Analysis:** Separates application functions (`affected_application_functions`) from runnable `test_*` functions (`affected_test_functions`) while distinguishing test fixtures/helpers.
-- **Web Routes & Deduplicated Background Jobs:** Detects FastAPI/Flask route decorators (`@app.get`, `@router.post`, `@app.route`) and deduplicated background/scheduled tasks (`@shared_task`, `@task`, `@scheduled_job`, `add_task`, `delay`, `apply_async`, `enqueue`) with registration and dispatch context.
-- **Static Test Reachability & Gap Detection:** Lists `test_*` functions statically connected to changed code and highlights changed functions with no detected static test connection (explicitly avoiding misleading runtime coverage claims).
-- **Explainable Paths & Interactive UI:** Dark-first React + Vite dashboard with zoom/pan/fit SVG graph, search & filtering, dependency evidence, copyable PR review comments, and downloadable sanitized Markdown reports.
-- **Hardened Local & Public Modes:** Separate `local` and `public` runtime configurations with non-root container deployment, rate limiting, SSRF/zip-bomb protections, and no arbitrary host filesystem access in `public` mode.
+- **Public GitHub Repository Comparison:** Paste any public `https://github.com/owner/repo` URL, inspect repository metadata & language support automatically, select base/target branches or commit SHAs, and run isolated impact analysis.
+- **GitHub Pull Request Analysis (Including Fork PRs):** Paste a PR URL (`https://github.com/owner/repo/pull/123`) or browse open PRs; isolates fork revisions safely using `refs/pull/<pr>/head` and `merge-base`.
+- **Optional Local Development Mode:** Supports analyzing local Git repositories inside `REACH_ALLOWED_ROOTS` when `REACH_MODE=local`, while hiding local filesystem controls completely in `REACH_MODE=public`.
+- **Revision-Isolated AST Parsing:** Clones with `--no-checkout` into per-request temporary directories, reads `.py` blobs directly from Git objects (`git cat-file --batch`), never installs dependencies or executes target code, and cleans up after success or failure.
+- **Function, Class & Historical Deletion Support:** Identifies added, modified, and deleted functions (`def` / `async def`) and classes, including historical base-revision nodes for deleted code.
+- **Multi-File Dependency Graph:** Builds a NetworkX call & inheritance graph resolving same-file calls, absolute imports, relative imports, `src/` layouts, and `__init__.py` package re-exports (`static_call` vs. `heuristic_import`).
+- **Routes, Background Jobs & Static Test Reachability:** Detects FastAPI/Flask route decorators (`@app.get`, `@router.post`, `@app.route`), deduplicates background jobs (`@shared_task`, `@task`, `add_task()`, `delay()`, `apply_async()`, `enqueue()`), separates application symbols from runnable tests, and flags changed functions with no detected static test connection.
+- **Interactive Dashboard & Exportable Reports:** Dark-first React + Vite UI with zoom/pan/fit SVG graph, filterable symbols, dependency evidence, copyable PR comments, and sanitized Markdown downloads, plus an optional **Try Demo** button.
 
 ---
 
 ## Architecture
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for detailed component diagrams, mode separation, and module responsibilities.
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for mode separation, isolated clone pipeline details, and module inventory.
 
 ```mermaid
 flowchart LR
-    UI["React + Vite Dashboard<br/>(frontend/)"] -->|REST JSON| API["FastAPI Backend<br/>(reach/api.py)"]
-    API --> SEC["Mode & Path Guards<br/>(reach/security.py, reach/config.py)"]
-    API --> GIT["Bounded Git Diff & Tree<br/>(reach/git_diff.py)"]
-    API --> GH["SSRF-Safe GitHub Client<br/>(reach/github_client.py)"]
-    GIT --> AST["Safe AST Analyzer<br/>(reach/analyzer.py)"]
-    GH --> AST
+    UI["React + Vite Dashboard<br/>(Repository Comparison & PR Analysis)"] -->|REST JSON| API["FastAPI Backend (reach/api.py)"]
+    API --> CFG["Limits & Mode Guards<br/>(reach/config.py, reach/security.py)"]
+    API --> GH["GitHub URL Validator & API<br/>(reach/github_client.py)"]
+    API --> REMOTE["Isolated --no-checkout Clone<br/>(reach/remote_git.py)"]
+    REMOTE --> AST["Safe AST Analyzer (ast.parse)<br/>(reach/analyzer.py)"]
     AST --> GRAPH["NetworkX Graph<br/>(reach/graph.py)"]
-    GRAPH --> IMPACT["Impact Engine<br/>(reach/impact.py)"]
+    GRAPH --> IMPACT["Impact & Path Engine<br/>(reach/impact.py)"]
     IMPACT --> REPORT["Sanitized Markdown<br/>(reach/report.py)"]
     REPORT --> API
 ```
@@ -42,9 +40,24 @@ flowchart LR
 
 - **Backend:** Python 3.12+, FastAPI, Uvicorn, Pydantic v2
 - **Static Analysis & Graph:** Python built-in `ast`, NetworkX
-- **Version Control & API:** Git CLI (`subprocess` without shell), `httpx`
+- **Version Control & API:** Hardened Git CLI (`--no-checkout`, non-interactive), `httpx`
 - **Frontend:** React 19, Vite 6
-- **Testing & CI:** Pytest, FastAPI `TestClient`, Vitest, React Testing Library, GitHub Actions
+- **Containerization & CI:** Multi-stage Docker (`node:20-alpine` + `python:3.12-slim`), GitHub Actions
+
+---
+
+## Supported Repositories & Public Usage
+
+1. Open the REACH web dashboard.
+2. **Repository Comparison (default in public mode):**
+   - Enter a public GitHub URL (for example `https://github.com/pallets/itsdangerous`).
+   - Branches, recent commits, repository size, and language compatibility load automatically.
+   - Choose base and target branches or commit SHAs and click **Analyze Repository**.
+3. **Pull Request Analysis:**
+   - Switch to **Pull Request Analysis**, paste a PR URL (for example `https://github.com/encode/httpx/pull/3442`), or browse open PRs and click **Analyze Pull Request**.
+4. **Try Demo:** Click **Try Demo** in the header at any time to run a genuine non-hardcoded analysis on the bundled read-only demo repository (`demo://reach-demo`) or reference Python target.
+
+> **Language Support:** REACH initially analyzes **Python (`.py`)** repositories only. Repositories containing zero Python files return a clear `422 Unsupported repository language` explanation; mixed-language repositories analyze Python files and note skipped non-Python diffs.
 
 ---
 
@@ -59,7 +72,7 @@ flowchart LR
 ```powershell
 Copy-Item .env.example .env
 ```
-Edit `.env` as needed (for example setting `REACH_ALLOWED_ROOTS` or an optional `GITHUB_TOKEN`). Never commit `.env`.
+Edit `.env` if needed (for example setting `REACH_ALLOWED_ROOTS` or `GITHUB_TOKEN`). Never commit `.env`.
 
 ### 2. Install & Run Backend
 ```powershell
@@ -77,113 +90,64 @@ npm --prefix frontend install
 npm --prefix frontend run dev
 ```
 - Dashboard URL: `http://localhost:5173`
-- *(Custom backend port: set `VITE_API_BASE_URL` in `frontend/.env` using `frontend/.env.example`.)*
 
-### 4. Recreate the Demo Repository (Optional)
-Anyone cloning REACH can generate an isolated two-commit sample repository (`reach-demo/`, ignored by Git) to try **Run Demo Analysis** locally:
+### 4. Recreate the Local Demo Repository (Optional)
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.create_demo_repo
 ```
-Pass `--target <path>` to place it elsewhere or `--force` to regenerate it.
 
 ---
 
-## Public Demo & Container Deployment
+## Public Production & Free-Tier Deployment
 
-REACH provides a production-ready multi-stage [Dockerfile](./Dockerfile) configured with `REACH_MODE=public`, `REACH_SERVE_STATIC=true`, non-root user execution, rate limiting, and built-in health checks.
+The multi-stage [Dockerfile](./Dockerfile) builds the React bundle and serves it directly through FastAPI (`REACH_MODE=public`, `REACH_SERVE_STATIC=true`) as a non-root user (`reach`), binding automatically to `$PORT` (`8000` default) for platforms like **Render**, **Fly.io**, or **Google Cloud Run**.
 
 ```bash
 docker build -t reach:latest .
 docker run -p 8000:8000 \
   -e REACH_MODE=public \
   -e REACH_SERVE_STATIC=true \
-  -e REACH_RATE_LIMIT_PER_MINUTE=60 \
   -e REACH_TRUST_PROXY=true \
-  -e GITHUB_TOKEN="<optional_token>" \
+  -e REACH_RATE_LIMIT_PER_MINUTE=60 \
+  -e GITHUB_TOKEN="<optional_read_only_token>" \
   reach:latest
 ```
 
-### Environment Variables
+### Key Environment Variables & Resource Limits
 
-| Variable | Default (`local`) | Purpose |
+| Variable | Public Default | Purpose |
 |---|---|---|
-| `REACH_MODE` | `local` | `local` enables permitted local Git analysis; `public` blocks arbitrary host filesystem paths (`403`) |
-| `REACH_ALLOWED_ROOTS` | CWD | Permitted directory roots in `local` mode |
-| `REACH_PUBLIC_DEMO_REPO` | unset | Optional read-only demo repo exposed strictly as `demo://reach-demo` in `public` mode |
-| `REACH_CORS_ORIGINS` | `localhost:3000,5173` | Explicit CORS origin allowlist (wildcards ignored) |
-| `REACH_RATE_LIMIT_PER_MINUTE` | `0` (`60` in `public`) | Per-IP sliding-window limit for analysis/GitHub endpoints |
-| `REACH_TRUST_PROXY` | `false` | Trust `X-Forwarded-For` behind a reverse proxy |
-| `REACH_SERVE_STATIC` | `false` | Serve built `frontend/dist` directly from FastAPI |
-| `REACH_MAX_FILE_BYTES` | `1048576` | Max bytes per parsed Python file |
-| `REACH_MAX_REPO_FILES` | `500` | Max Python files analyzed in a local revision tree |
-| `REACH_GIT_TIMEOUT_SECONDS` | `20` | Timeout per Git CLI subprocess |
-| `REACH_MAX_GIT_OUTPUT_BYTES` | `16777216` | Max stdout bytes accepted per Git subprocess |
-| `GITHUB_TOKEN` | unset | Optional GitHub API token (recommended for higher rate limits) |
+| `REACH_MODE` | `public` (`local` dev) | Hides local FS UI and blocks arbitrary host paths (`403`) |
+| `REACH_SERVE_STATIC` | `true` (Docker) | Serves built `frontend/dist` directly from FastAPI |
+| `REACH_PUBLIC_DEMO_REPO` | `/app/demo-repo` | Masked read-only demo target (`demo://reach-demo`) |
+| `REACH_RATE_LIMIT_PER_MINUTE` | `60` (`0` dev) | Per-IP sliding-window request rate limit (`429`) |
+| `REACH_TRUST_PROXY` | `false` | Honor `X-Forwarded-For` behind reverse proxy HTTPS termination |
+| `REACH_MAX_CONCURRENT_ANALYSES` | `4` | Max simultaneous remote analyses (`503` + `Retry-After`) |
+| `REACH_MAX_REPO_SIZE_KB` | `150000` | Max GitHub repository metadata size (~150 MB) |
+| `REACH_MAX_CLONE_BYTES` | `157286400` | Max isolated temp clone disk size (150 MB) |
+| `REACH_CLONE_TIMEOUT_SECONDS` | `45` | Max runtime per remote Git clone/fetch |
+| `REACH_ANALYSIS_TIMEOUT_SECONDS` | `60` | Total remote analysis timeout budget |
+| `REACH_MAX_REPO_FILES` | `500` | Max `.py` files analyzed in one revision |
+| `REACH_MAX_FILE_BYTES` | `1048576` | Max bytes per Python source file (1 MB) |
+| `GITHUB_TOKEN` | unset | Optional server-side token raising GitHub REST rate limits (`60` -> `5,000` req/hr) |
 
 ---
 
-## Real-World Benchmarks
+## Real-World Benchmarks & Live Public Validation
 
-Measured on cloned public Python repositories (`ast.parse` only, zero code execution)—see [BENCHMARKS.md](./BENCHMARKS.md) for methodology, verified call paths, and accuracy findings:
+Measured against public Python repositories (`ast.parse` only, zero code execution)—see [BENCHMARKS.md](./BENCHMARKS.md) for methodology, verified paths, and live public endpoint timings:
 
-| Repository | Python Files | Functions | Classes | Graph Nodes | Graph Edges | Time (s) | Peak Memory (MB) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `pallets/itsdangerous` (`7f4dcf8`) | 15 | 116 | 29 | 123 | 105 | 0.9174 | 1.363 |
-| `encode/httpx` (`89599a9`, PR #3442) | 60 | 1,134 | 107 | 1,069 | 1,815 | 6.0289 | 4.972 |
-| `pallets/flask` (`7203fea`) | 83 | 1,461 | 160 | 1,318 | 799 | 6.8751 | 7.868 |
-
----
-
-## Example Analysis Report
-
-Generated by REACH using repository-relative paths only:
-
-```markdown
-# REACH Code Impact Analysis Report
-
-- **Repository:** `reach-demo`
-- **Comparison:** `HEAD~1` -> `HEAD`
-
-## Summary
-- **Changed files:** 2
-- **Changed functions:** 3 (1 added, 1 modified, 1 deleted)
-- **Changed classes:** 1 (0 added, 1 modified, 0 deleted)
-- **Affected application functions:** 3
-- **Affected web routes:** 1
-- **Unique affected background jobs:** 1
-- **Static test reachability (connected tests):** 2
-- **Changed functions with no detected static test connection:** 1
-
-## Affected Web Routes
-- **POST `/checkout`** — `api.py::checkout_endpoint` (line 8)
-
-## Affected Background Jobs
-- **`jobs.py::send_receipt_email`** (registered via `@shared_task`, line 4; dispatched from `api.py::checkout_endpoint` via `add_task()`)
-
-## Static Test Reachability & Gaps
-### Statically Connected Tests
-- `tests/test_api.py::test_checkout_endpoint`
-- `tests/test_pricing.py::test_calculate_tax`
-### Changed Functions With No Detected Static Test Connection
-- `pricing.py::apply_loyalty_discount`
-
-## Why Each Element Was Included
-- **`api.py::checkout_endpoint`** (`static_call`): Static call path: api.py::checkout_endpoint -> services.py::build_invoice -> pricing.py::calculate_tax
-- **`audit.py`** (`heuristic_import`): File-level import heuristic: 'audit.py' imports pricing.py.
-```
+| Repository | `.py` Files | Functions | Classes | Graph Nodes | Graph Edges | AST Time (s) | Remote E2E Time (s) | Peak Memory (MB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `pallets/itsdangerous` (`7f4dcf8`) | 15 | 116 | 29 | 123 | 105 | 0.9174 | 3.34 | 1.363 |
+| `encode/httpx` (`89599a9`, PR `#3442`) | 60 | 1,134 | 107 | 1,069 | 1,815 | 6.0289 | 6.33 (repo) / 7.96 (PR) | 4.972 |
+| `pallets/flask` (`7203fea`) | 83 | 1,461 | 160 | 1,318 | 799 | 6.8751 | 6.18 | 7.868 |
 
 ---
 
 ## Dashboard Views
 
-The React dashboard (`frontend/`) provides five interactive tabs once an analysis completes:
-- **Overview:** Summary metrics, impacted routes, deduplicated background jobs, and recommended review actions.
-- **Changed Symbols:** Filterable added, modified, and deleted functions and classes with downstream callers.
-- **Impact Graph:** Interactive SVG graph supporting zoom, pan, fit-to-view, node selection, deleted historical nodes, class nodes, and dependency evidence.
-- **Tests:** Statically connected `test_*` functions vs. changed functions with no detected static test connection.
-- **Review Report:** Rendered Markdown preview, raw Markdown export, downloadable `.md` report, and one-click GitHub PR review comment copy.
-
-### Overview & Target Revision Scope
+### Public Repository Comparison (Default Public Experience)
 ![REACH Overview Dashboard](./docs/screenshots/overview.png)
 
 ### Interactive Dependency Graph (Added, Modified, Deleted & Class Nodes)
@@ -196,7 +160,7 @@ The React dashboard (`frontend/`) provides five interactive tabs once an analysi
 
 ## Testing Instructions
 
-Run the backend unit, integration, and security regression suite:
+Run all backend, security, and public-analysis tests:
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
@@ -211,11 +175,12 @@ npm --prefix frontend run build
 
 ## Security & Known Limitations
 
-- Security architecture, threat model, and reporting guidelines are documented in [SECURITY.md](./SECURITY.md).
-- **Static AST Analysis Only:** Dynamic dispatch (`getattr`, runtime dependency injection, monkey-patching, class-body expressions like `staticmethod(fn)`) is not resolved without type inference.
-- **Static Test Reachability vs. Coverage:** Connected `test_*` functions indicate static AST call reachability, not runtime test execution or branch coverage.
-- **Same-File Method Name Collisions:** Node IDs currently use `file_path::symbol_name`, so identically named methods in two classes within one file share a node key.
-- **No Persistent Storage Yet:** Reports are generated on demand as JSON/Markdown rather than persisted in SQLite.
+- Detailed threat model and isolation boundaries are documented in [SECURITY.md](./SECURITY.md).
+- **Python Scope:** Only Python (`.py`) repositories are supported; non-Python repos return a clear `422` message.
+- **Static AST Analysis Only:** Dynamic calls (`getattr`, runtime dependency injection, monkey-patching, class-body expressions like `staticmethod(fn)`) are not traced without type inference.
+- **Static Test Reachability vs. Coverage:** Connected `test_*` functions indicate static AST call reachability, not runtime test execution or line coverage.
+- **Shallow History Bounds:** Remote comparisons clone shallowly (`REACH_REMOTE_CLONE_DEPTH=50`) with one bounded deepen; very old historical commits without REST API resolution or shallow parents may require increasing `REACH_REMOTE_CLONE_DEPTH`.
+- **Single-Worker Rate Limiting:** Built-in rate limiting and concurrency semaphores are in-memory (`--workers 1`).
 
 ---
 

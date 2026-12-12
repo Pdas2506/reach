@@ -69,3 +69,32 @@ jobs:
 
       - name: Build production Docker image
         run: docker build -t reach:ci .
+
+      - name: Verify container runtime, health, SPA serving, and public mode isolation
+        run: |
+          docker run -d --name reach-ci -p 8000:8000 reach:ci
+          trap "docker logs reach-ci; docker rm -f reach-ci" EXIT
+          python -c "
+          import json, time, urllib.error, urllib.request
+          for _ in range(20):
+              try:
+                  if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).status == 200:
+                      break
+              except Exception:
+                  time.sleep(0.5)
+          cfg = json.loads(urllib.request.urlopen('http://127.0.0.1:8000/config', timeout=2).read())
+          assert cfg['mode'] == 'public' and cfg['local_analysis_enabled'] is False, cfg
+          assert urllib.request.urlopen('http://127.0.0.1:8000/', timeout=2).status == 200
+          req = urllib.request.Request(
+              'http://127.0.0.1:8000/analyze',
+              data=json.dumps({'repo_path': '/etc/passwd', 'base_ref': 'HEAD~1', 'target_ref': 'HEAD'}).encode(),
+              headers={'Content-Type': 'application/json'},
+              method='POST',
+          )
+          try:
+              urllib.request.urlopen(req, timeout=2)
+              raise AssertionError('Expected 403 for arbitrary local path in public mode')
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 403, exc.code
+          print('Docker runtime verification passed!')
+          "

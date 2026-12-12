@@ -140,7 +140,7 @@ const SAMPLE_REPORT = {
     "### REACH Static Impact Review\n\n**Changes:** 1 added, 1 modified, 1 deleted function(s)\n",
 };
 
-function mockApiResponses({ analyzeOk = true } = {}) {
+function mockApiResponses({ analyzeOk = true, publicMode = false } = {}) {
   global.fetch = vi.fn((url) => {
     if (url.endsWith("/health")) {
       return Promise.resolve({
@@ -148,10 +148,60 @@ function mockApiResponses({ analyzeOk = true } = {}) {
         json: async () => ({ status: "ok", service: "REACH", version: "0.1.0" }),
       });
     }
+    if (url.endsWith("/config")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          mode: publicMode ? "public" : "local",
+          local_analysis_enabled: !publicMode,
+          demo_repo_available: false,
+          max_repo_files: 500,
+          max_file_bytes: 1048576,
+          rate_limit_per_minute: publicMode ? 60 : 0,
+          demo_target: publicMode
+            ? {
+                kind: "github_repo",
+                repo: "https://github.com/pallets/itsdangerous",
+                base_ref: "7f4dcf8~1",
+                target_ref: "7f4dcf8",
+              }
+            : null,
+        }),
+      });
+    }
     if (url.endsWith("/repositories")) {
       return Promise.resolve({
         ok: true,
-        json: async () => ({ repositories: ["c:\\repos\\reach-demo"] }),
+        json: async () => ({ repositories: publicMode ? [] : ["c:\\repos\\reach-demo"] }),
+      });
+    }
+    if (url.includes("/github/repo?")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          repo: "pallets/itsdangerous",
+          html_url: "https://github.com/pallets/itsdangerous",
+          default_branch: "main",
+          description: "Safely pass trusted data",
+          primary_language: "Python",
+          languages: { Python: 50000 },
+          size_kb: 420,
+          is_private: false,
+          python_detected: true,
+          branches: ["main", "2.2.x"],
+          recent_commits: [{ sha: "7f4dcf8", message: "Lazy sha1 access" }],
+          warnings: [],
+        }),
+      });
+    }
+    if (url.endsWith("/github/analyze-repo")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          ...SAMPLE_REPORT,
+          repo_path: "github://pallets/itsdangerous",
+          repo_name: "pallets/itsdangerous",
+        }),
       });
     }
     if (url.includes("/branches")) {
@@ -317,5 +367,38 @@ describe("REACH Dashboard App", () => {
 
     expect(await screen.findByText(/PR #7: Update tax rate/)).toBeInTheDocument();
     expect(screen.getByText("/checkout")).toBeInTheDocument();
+  });
+
+  it("hides local paths in public mode and supports repository URL comparison and PR URLs", async () => {
+    mockApiResponses({ publicMode: true });
+
+    render(<App />);
+    expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
+
+    // Local filesystem controls must be hidden in public mode
+    expect(screen.queryByRole("button", { name: "Local Git" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Repository Path")).not.toBeInTheDocument();
+
+    // Repository Comparison is default in public mode
+    const repoUrlInput = screen.getByLabelText("GitHub Repository URL");
+    fireEvent.change(repoUrlInput, {
+      target: { value: "https://github.com/pallets/itsdangerous" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load Branches" }));
+
+    expect(await screen.findByText("pallets/itsdangerous")).toBeInTheDocument();
+    expect(await screen.findByText("2 branch(es) loaded")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Repository" }));
+    expect(await screen.findByText("/checkout")).toBeInTheDocument();
+
+    // Switch to Pull Request Analysis via full URL
+    fireEvent.click(screen.getByRole("button", { name: "Pull Request Analysis" }));
+    fireEvent.change(screen.getByLabelText("GitHub Pull Request URL"), {
+      target: { value: "https://github.com/encode/httpx/pull/3442" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Pull Request" }));
+
+    expect(await screen.findByText(/PR #7: Update tax rate/)).toBeInTheDocument();
   });
 });

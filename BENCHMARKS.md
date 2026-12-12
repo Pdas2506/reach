@@ -97,3 +97,17 @@ Even after the fixes above, manual inspection identified real static-analysis li
 - **Backend (`.\.venv\Scripts\python.exe -m pytest -v`):** `55` passed, `0` failed (`11.80s`)
 - **Frontend (`npm --prefix frontend test`):** `3` passed, `0` failed (`3.52s`)
 - **Frontend Build (`npm --prefix frontend run build`):** Built cleanly (`36` modules transformed, `856ms`)
+
+---
+
+## 9. Live Public-Platform Verification (`feature/public-repository-analysis`)
+
+Measured end-to-end through `FastAPI` in `REACH_MODE=public` (`POST /github/analyze-repo` and `POST /github/analyze`, including hardened `--no-checkout` isolated cloning, AST parsing, impact analysis, and temp cleanup):
+
+| Public Target | Endpoint | HTTP | Total Time (s) | Key Observed Result |
+|---|---|---:|---:|---|
+| `https://github.com/pallets/itsdangerous` (`7f4dcf8~1` -> `7f4dcf8`) | `/github/analyze-repo` | 200 | 3.34s | `2` changed fn, `3` changed classes, `2` app fn, `4` static tests |
+| `https://github.com/encode/httpx` (`89599a9~1` -> `89599a9`) | `/github/analyze-repo` | 200 | 6.33s | `1` changed fn, `1` app fn, `11` static tests |
+| `https://github.com/pallets/flask` (`7203fea~1` -> `7203fea`) | `/github/analyze-repo` | 200 | 6.18s | `1` changed fn, `1` changed class, `4` app fn, `45` static tests |
+| `https://github.com/encode/httpx/pull/3442` | `/github/analyze` | 200 | 7.96s | `1` changed fn, `1` app fn, `11` static tests |
+| `https://github.com/octocat/Hello-World` (`HEAD~1` -> `HEAD`) | `/github/analyze-repo` | 422 | 2.31s | Rejects non-Python repo cleanly (`Unsupported repository language`) |

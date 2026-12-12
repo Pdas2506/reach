@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import {
   analyzeGitHubPullRequest,
+  analyzeGitHubRepository,
   analyzeImpact,
   fetchBranches,
   fetchConfig,
   fetchGitHubPulls,
+  fetchGitHubRepoInfo,
   fetchHealth,
   fetchRepositories,
 } from "./api/reachClient.js";
@@ -27,6 +29,7 @@ export default function App() {
   const [mode, setMode] = useState("local");
   const [deploymentMode, setDeploymentMode] = useState("local");
   const [localAnalysisEnabled, setLocalAnalysisEnabled] = useState(true);
+  const [demoTarget, setDemoTarget] = useState(null);
   const [backendStatus, setBackendStatus] = useState("checking");
   const [repositories, setRepositories] = useState([]);
   const [repoPath, setRepoPath] = useState("");
@@ -35,6 +38,14 @@ export default function App() {
   const [baseRef, setBaseRef] = useState("HEAD~1");
   const [targetRef, setTargetRef] = useState("HEAD");
 
+  const [githubRepoUrl, setGithubRepoUrl] = useState("");
+  const [githubRepoInfo, setGithubRepoInfo] = useState(null);
+  const [loadingRepoInfo, setLoadingRepoInfo] = useState(false);
+  const [repoInfoError, setRepoInfoError] = useState("");
+  const [githubBaseRef, setGithubBaseRef] = useState("HEAD~1");
+  const [githubTargetRef, setGithubTargetRef] = useState("HEAD");
+
+  const [prUrl, setPrUrl] = useState("");
   const [githubRepo, setGithubRepo] = useState("");
   const [pullRequests, setPullRequests] = useState([]);
   const [prNumber, setPrNumber] = useState("");
@@ -42,6 +53,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState("overview");
   const [loading, setLoading] = useState(false);
+  const [loadingStage, setLoadingStage] = useState("");
   const [error, setError] = useState("");
   const [report, setReport] = useState(null);
 
@@ -66,16 +78,19 @@ export default function App() {
         const isLocalEnabled = config?.local_analysis_enabled !== false;
         setDeploymentMode(serverMode);
         setLocalAnalysisEnabled(isLocalEnabled);
+        setDemoTarget(config?.demo_target || null);
 
-        const repoData = await fetchRepositories();
-        if (!active) return;
-        const found = repoData.repositories || [];
-        setRepositories(found);
-        if (found.length > 0) {
-          setRepoPath(found[0]);
-        }
-        if (!isLocalEnabled) {
-          setMode("github");
+        if (isLocalEnabled) {
+          const repoData = await fetchRepositories();
+          if (!active) return;
+          const found = repoData.repositories || [];
+          setRepositories(found);
+          if (found.length > 0) {
+            setRepoPath(found[0]);
+          }
+        } else {
+          setRepositories([]);
+          setMode("github-repo");
         }
       } catch {
         if (active) {
@@ -118,6 +133,49 @@ export default function App() {
     };
   }, [mode, repoPath]);
 
+  const handleLoadGitHubRepoInfo = async (targetRepoInput, preserveRefs = false) => {
+    const cleaned = (targetRepoInput ?? githubRepoUrl).trim();
+    if (!cleaned) {
+      setGithubRepoInfo(null);
+      setRepoInfoError("");
+      return;
+    }
+    setLoadingRepoInfo(true);
+    setRepoInfoError("");
+    try {
+      const info = await fetchGitHubRepoInfo(cleaned);
+      setGithubRepoInfo(info);
+      if (!preserveRefs && info.default_branch) {
+        setGithubTargetRef(info.default_branch);
+        setGithubBaseRef(`${info.default_branch}~1`);
+      }
+    } catch (err) {
+      setGithubRepoInfo(null);
+      setRepoInfoError(err.message || "Failed to load repository metadata.");
+    } finally {
+      setLoadingRepoInfo(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mode !== "github-repo") return;
+    const trimmed = githubRepoUrl.trim();
+    const looksLikeRepo =
+      /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+/.test(trimmed) ||
+      /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(trimmed);
+    if (!looksLikeRepo) {
+      setGithubRepoInfo(null);
+      setRepoInfoError("");
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      handleLoadGitHubRepoInfo(trimmed, false);
+    }, 450);
+
+    return () => clearTimeout(timer);
+  }, [mode, githubRepoUrl]);
+
   const handleLoadPullRequests = async () => {
     setLoadingPulls(true);
     setError("");
@@ -137,6 +195,9 @@ export default function App() {
 
   const runLocalAnalysis = async (targetRepo, base, target) => {
     setLoading(true);
+    setLoadingStage(
+      "Parsing Python AST, building dependency graph, and tracing impact across revisions..."
+    );
     setError("");
     try {
       const result = await analyzeImpact({
@@ -149,6 +210,28 @@ export default function App() {
       setError(err.message || "Failed to run impact analysis.");
     } finally {
       setLoading(false);
+      setLoadingStage("");
+    }
+  };
+
+  const runGitHubRepoAnalysis = async (targetRepo, base, target) => {
+    setLoading(true);
+    setLoadingStage(
+      "Cloning public GitHub repository into an isolated temporary directory, parsing ASTs, and computing downstream impact..."
+    );
+    setError("");
+    try {
+      const result = await analyzeGitHubRepository({
+        repo: targetRepo,
+        base_ref: base,
+        target_ref: target,
+      });
+      setReport(result);
+    } catch (err) {
+      setError(err.message || "Failed to analyze public GitHub repository.");
+    } finally {
+      setLoading(false);
+      setLoadingStage("");
     }
   };
 
@@ -158,22 +241,53 @@ export default function App() {
       return;
     }
 
+    if (mode === "github-repo") {
+      await runGitHubRepoAnalysis(
+        githubRepoUrl.trim(),
+        githubBaseRef.trim(),
+        githubTargetRef.trim()
+      );
+      return;
+    }
+
     setLoading(true);
+    setLoadingStage(
+      "Fetching pull request revisions, isolating fork/branch diffs, and mapping static test reachability..."
+    );
     setError("");
     try {
-      const result = await analyzeGitHubPullRequest({
-        repo: githubRepo.trim(),
-        pr_number: Number(prNumber),
-      });
+      const trimmedPrUrl = prUrl.trim();
+      const payload = trimmedPrUrl
+        ? { pr_url: trimmedPrUrl }
+        : { repo: githubRepo.trim(), pr_number: Number(prNumber) };
+      const result = await analyzeGitHubPullRequest(payload);
       setReport(result);
     } catch (err) {
       setError(err.message || "Failed to run impact analysis.");
     } finally {
       setLoading(false);
+      setLoadingStage("");
     }
   };
 
   const handleRunDemoAnalysis = async () => {
+    if (!localAnalysisEnabled) {
+      if (demoTarget?.kind === "local_demo") {
+        await runLocalAnalysis(demoTarget.repo, demoTarget.base_ref, demoTarget.target_ref);
+        return;
+      }
+      const demoRepoUrl =
+        demoTarget?.repo || "https://github.com/pallets/itsdangerous";
+      const demoBase = demoTarget?.base_ref || "7f4dcf8~1";
+      const demoTargetRef = demoTarget?.target_ref || "7f4dcf8";
+      setMode("github-repo");
+      setGithubRepoUrl(demoRepoUrl);
+      setGithubBaseRef(demoBase);
+      setGithubTargetRef(demoTargetRef);
+      await runGitHubRepoAnalysis(demoRepoUrl, demoBase, demoTargetRef);
+      return;
+    }
+
     const demoRepo =
       repositories.find((r) => r.toLowerCase().endsWith("reach-demo")) ||
       repositories[0] ||
@@ -243,9 +357,12 @@ export default function App() {
             type="button"
             className="btn-secondary"
             onClick={handleRunDemoAnalysis}
-            disabled={loading || (repositories.length === 0 && !repoPath.trim())}
+            disabled={
+              loading ||
+              (localAnalysisEnabled && repositories.length === 0 && !repoPath.trim())
+            }
           >
-            Run Demo Analysis
+            {localAnalysisEnabled ? "Run Demo Analysis" : "Try Demo"}
           </button>
           <div className={`status-pill status-${backendStatus}`}>
             <span className="status-dot" />
@@ -277,6 +394,18 @@ export default function App() {
           onBaseRefChange={setBaseRef}
           targetRef={targetRef}
           onTargetRefChange={setTargetRef}
+          githubRepoUrl={githubRepoUrl}
+          onGithubRepoUrlChange={setGithubRepoUrl}
+          githubRepoInfo={githubRepoInfo}
+          loadingRepoInfo={loadingRepoInfo}
+          repoInfoError={repoInfoError}
+          onLoadRepoInfo={() => handleLoadGitHubRepoInfo(githubRepoUrl, false)}
+          githubBaseRef={githubBaseRef}
+          onGithubBaseRefChange={setGithubBaseRef}
+          githubTargetRef={githubTargetRef}
+          onGithubTargetRefChange={setGithubTargetRef}
+          prUrl={prUrl}
+          onPrUrlChange={setPrUrl}
           githubRepo={githubRepo}
           onGithubRepoChange={setGithubRepo}
           pullRequests={pullRequests}
@@ -298,7 +427,8 @@ export default function App() {
           <div className="panel loading-panel" role="status">
             <span className="spinner" aria-hidden="true" />
             <span>
-              Parsing Python AST, building dependency graph, and tracing impact across revisions...
+              {loadingStage ||
+                "Parsing Python AST, building dependency graph, and tracing impact across revisions..."}
             </span>
           </div>
         )}
@@ -307,9 +437,19 @@ export default function App() {
           <section className="panel empty-panel">
             <h3>Ready to Analyze</h3>
             <p className="muted">
-              Select a repository and revisions above—or click{" "}
-              <strong>Run Demo Analysis</strong> to inspect real multi-file changes in{" "}
-              <code>reach-demo</code>.
+              {localAnalysisEnabled ? (
+                <>
+                  Select a repository and revisions above—or click{" "}
+                  <strong>Run Demo Analysis</strong> to inspect real multi-file changes in{" "}
+                  <code>reach-demo</code>.
+                </>
+              ) : (
+                <>
+                  Paste any public Python GitHub repository URL or pull request URL above to run
+                  isolated static impact analysis—or click <strong>Try Demo</strong> to explore a
+                  live example.
+                </>
+              )}
             </p>
           </section>
         )}

@@ -10,7 +10,7 @@ import zipfile
 import httpx
 
 from reach.analyzer import IGNORED_DIRS, analyze_code
-from reach.config import get_max_file_bytes
+from reach.config import get_max_file_bytes, get_max_repo_size_kb
 from reach.git_diff import (
     classify_file_classes,
     classify_file_functions,
@@ -18,6 +18,11 @@ from reach.git_diff import (
     validate_git_ref,
 )
 from reach.impact import compute_impact_report
+from reach.remote_git import (
+    analyze_remote_pull_request,
+    analyze_remote_repository,
+    list_remote_branches,
+)
 from reach.security import sanitize_relative_repo_path
 
 GITHUB_API_BASE = "https://api.github.com"
@@ -29,6 +34,7 @@ ALLOWED_GITHUB_DOWNLOAD_HOSTS = {
     "raw.githubusercontent.com",
 }
 REPO_SLUG_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+OWNER_OR_REPO_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 VALID_PR_STATES = {"open", "closed", "all"}
 MAX_REPO_PYTHON_FILES = 150
 MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
@@ -48,6 +54,80 @@ def parse_repo_slug(repo_slug):
         )
 
     owner, repo = cleaned.split("/", 1)
+    if not OWNER_OR_REPO_PATTERN.match(owner) or not OWNER_OR_REPO_PATTERN.match(repo):
+        raise ValueError(
+            f"Invalid GitHub repository '{repo_slug}'. Expected 'owner/repo'."
+        )
+    return owner, repo
+
+
+def _parse_github_url_parts(raw_url):
+    """Validate an HTTPS GitHub URL strictly against SSRF and userinfo smuggling."""
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        raise ValueError("GitHub URL must be a non-empty string.")
+    if any(ch.isspace() for ch in cleaned) or any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError("GitHub URL contains invalid characters.")
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("Only HTTPS GitHub URLs (https://github.com/...) are permitted.")
+    if (parsed.hostname or "").lower() != "github.com":
+        raise ValueError("Only github.com repository URLs are permitted.")
+    if parsed.username or parsed.password or parsed.port is not None:
+        raise ValueError("GitHub URL cannot include embedded credentials or custom ports.")
+    if parsed.query or parsed.fragment or parsed.params:
+        raise ValueError("GitHub URL cannot contain query parameters or fragments.")
+
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if any(seg in {".", ".."} for seg in segments):
+        raise ValueError("GitHub URL contains disallowed path traversal segments.")
+    return segments
+
+
+def parse_github_repo_url(repo_input):
+    """Parse either 'owner/repo' or 'https://github.com/owner/repo[...]' safely."""
+    if not isinstance(repo_input, str) or not repo_input.strip():
+        raise ValueError("Provide a public GitHub repository URL or 'owner/repo'.")
+
+    cleaned = repo_input.strip()
+    if "://" in cleaned or cleaned.startswith(("http:", "https:", "ssh:", "git:", "file:", "//")):
+        segments = _parse_github_url_parts(cleaned)
+        if len(segments) < 2:
+            raise ValueError(
+                "Invalid GitHub repository URL. Expected 'https://github.com/owner/repo'."
+            )
+        owner = segments[0]
+        repo = segments[1][:-4] if segments[1].endswith(".git") else segments[1]
+        if len(segments) > 2 and segments[2] not in {"tree", "commits", "blob", "releases"}:
+            raise ValueError(
+                "Invalid GitHub repository URL. Expected 'https://github.com/owner/repo'."
+            )
+        return parse_repo_slug(f"{owner}/{repo}")
+
+    if ":" in cleaned or "@" in cleaned:
+        raise ValueError(
+            "Invalid GitHub repository format. Expected 'https://github.com/owner/repo' or 'owner/repo'."
+        )
+
+    trimmed = cleaned[:-4] if cleaned.endswith(".git") else cleaned.strip("/")
+    return parse_repo_slug(trimmed)
+
+
+def parse_github_pr_url(pr_url):
+    """Parse 'https://github.com/owner/repo/pull/<number>' into (owner, repo, pr_number)."""
+    segments = _parse_github_url_parts(pr_url)
+    if len(segments) < 4 or segments[2] != "pull":
+        raise ValueError(
+            "Invalid GitHub Pull Request URL. Expected 'https://github.com/owner/repo/pull/123'."
+        )
+    owner, repo = parse_repo_slug(f"{segments[0]}/{segments[1]}")
+    if not segments[3].isdigit():
+        raise ValueError("Pull Request URL must include a numeric pull request ID.")
+    pr_number = int(segments[3])
+    if pr_number < 1:
+        raise ValueError("Pull request number must be positive.")
+    return owner, repo, pr_number
     return owner, repo
 
 
@@ -122,8 +202,8 @@ class GitHubClient:
         return response
 
     def list_pull_requests(self, repo_slug, state="open"):
-        """Return pull requests for a GitHub repository."""
-        owner, repo = parse_repo_slug(repo_slug)
+        """Return pull requests for a GitHub repository (URL or owner/repo)."""
+        owner, repo = parse_github_repo_url(repo_slug)
         if state not in VALID_PR_STATES:
             raise ValueError(
                 f"Invalid PR state '{state}'. Must be one of: open, closed, all."
@@ -146,6 +226,162 @@ class GitHubClient:
                 "html_url": item.get("html_url", ""),
             })
         return pulls
+
+    def get_repository_info(self, repo_input):
+        """Validate a public GitHub repository and load branches, commits, and language info."""
+        owner, repo = parse_github_repo_url(repo_input)
+        slug = f"{owner}/{repo}"
+        warnings = []
+        branches = []
+        recent_commits = []
+        default_branch = "main"
+        description = ""
+        primary_language = None
+        languages = {}
+        size_kb = 0
+        is_private = False
+
+        try:
+            meta = self._request("GET", f"/repos/{owner}/{repo}").json()
+            is_private = bool(meta.get("private"))
+            if is_private:
+                raise PermissionError(
+                    "Repository is private or requires authorization. "
+                    "REACH analyzes public GitHub repositories without visitor authentication."
+                )
+
+            size_kb = int(meta.get("size") or 0)
+            max_kb = get_max_repo_size_kb()
+            if size_kb > max_kb:
+                raise ValueError(
+                    f"Repository size ({size_kb // 1024} MB) exceeds the {max_kb // 1024} MB public analysis limit."
+                )
+
+            default_branch = meta.get("default_branch") or "main"
+            description = (meta.get("description") or "")[:240]
+            primary_language = meta.get("language")
+
+            try:
+                languages = self._request("GET", f"/repos/{owner}/{repo}/languages").json()
+            except (RuntimeError, PermissionError, FileNotFoundError):
+                languages = {}
+
+            branches_resp = self._request(
+                "GET", f"/repos/{owner}/{repo}/branches", params={"per_page": 50}
+            ).json()
+            branches = sorted(
+                {item.get("name", "").strip() for item in branches_resp if item.get("name")}
+            )
+
+            try:
+                commits_resp = self._request(
+                    "GET", f"/repos/{owner}/{repo}/commits", params={"per_page": 15}
+                ).json()
+                for c in commits_resp:
+                    sha = (c.get("sha") or "")[:7]
+                    msg = ((c.get("commit") or {}).get("message") or "").splitlines()[0][:80]
+                    if sha:
+                        recent_commits.append({"sha": sha, "message": msg})
+            except (RuntimeError, PermissionError, FileNotFoundError):
+                recent_commits = []
+        except PermissionError:
+            if not self._owns_client:
+                raise
+            # Unauthenticated GitHub REST rate limit fallback using git ls-remote.
+            branches = list_remote_branches(owner, repo)
+            if branches:
+                default_branch = "main" if "main" in branches else (
+                    "master" if "master" in branches else branches[0]
+                )
+            warnings.append(
+                "GitHub REST API rate limit reached; branch list loaded via remote Git ls-remote."
+            )
+
+        python_detected = True
+        if languages:
+            python_detected = "Python" in languages
+            if not python_detected:
+                lang_list = ", ".join(list(languages.keys())[:4])
+                warnings.append(
+                    f"No Python files reported in repository languages ({lang_list}). "
+                    "REACH currently analyzes Python (.py) repositories only."
+                )
+        elif primary_language and primary_language != "Python":
+            warnings.append(
+                f"Primary language is {primary_language}. REACH analyzes Python (.py) files and skips other languages."
+            )
+
+        return {
+            "repo": slug,
+            "html_url": f"https://github.com/{slug}",
+            "default_branch": default_branch,
+            "description": description,
+            "primary_language": primary_language,
+            "languages": languages,
+            "size_kb": size_kb,
+            "is_private": is_private,
+            "python_detected": python_detected,
+            "branches": branches,
+            "recent_commits": recent_commits,
+            "warnings": warnings,
+        }
+
+    def _resolve_ref_via_api(self, owner, repo, ref):
+        """Resolve a branch or short commit SHA via GitHub REST API when available."""
+        safe_ref = validate_git_ref(ref)
+        if "~" in safe_ref or "^" in safe_ref:
+            # Resolve prefix (e.g. '7f4dcf8' in '7f4dcf8~1') if it looks like a short commit SHA.
+            sep = "~" if "~" in safe_ref else "^"
+            prefix, suffix = safe_ref.split(sep, 1)
+            if 4 <= len(prefix) < 40 and all(c in "0123456789abcdefABCDEF" for c in prefix):
+                try:
+                    data = self._request("GET", f"/repos/{owner}/{repo}/commits/{prefix}").json()
+                    full_sha = data.get("sha")
+                    if full_sha:
+                        return f"{full_sha}{sep}{suffix}"
+                except (RuntimeError, PermissionError, FileNotFoundError):
+                    return safe_ref
+            return safe_ref
+
+        if 4 <= len(safe_ref) < 40 and all(c in "0123456789abcdefABCDEF" for c in safe_ref):
+            try:
+                data = self._request("GET", f"/repos/{owner}/{repo}/commits/{safe_ref}").json()
+                return data.get("sha") or safe_ref
+            except (RuntimeError, PermissionError, FileNotFoundError):
+                return safe_ref
+        return safe_ref
+
+    def analyze_repository_comparison(self, repo_input, base_ref, target_ref):
+        """Validate a public GitHub repository and compare two branches/commits in isolation."""
+        owner, repo = parse_github_repo_url(repo_input)
+        safe_base = validate_git_ref(base_ref)
+        safe_target = validate_git_ref(target_ref)
+
+        # Preflight check size/visibility when API quota permits; fallback seamlessly if rate limited.
+        try:
+            meta = self._request("GET", f"/repos/{owner}/{repo}").json()
+            if meta.get("private"):
+                raise PermissionError(
+                    "Repository is private or requires authorization. "
+                    "REACH analyzes public GitHub repositories without visitor authentication."
+                )
+            size_kb = int(meta.get("size") or 0)
+            max_kb = get_max_repo_size_kb()
+            if size_kb > max_kb:
+                raise ValueError(
+                    f"Repository size ({size_kb // 1024} MB) exceeds the {max_kb // 1024} MB public analysis limit."
+                )
+        except PermissionError as error:
+            if "private" in str(error).lower():
+                raise
+            # Rate limit hit; remote git clone will still verify public access safely.
+
+        resolved_base = self._resolve_ref_via_api(owner, repo, safe_base)
+        resolved_target = self._resolve_ref_via_api(owner, repo, safe_target)
+        result = analyze_remote_repository(owner, repo, resolved_base, resolved_target)
+        result["base_ref"] = safe_base
+        result["target_ref"] = safe_target
+        return result
 
     def _fetch_raw_file(self, owner, repo, file_path, ref):
         """Fetch raw file text from GitHub at a validated ref and relative path."""
@@ -333,9 +569,13 @@ class GitHubClient:
         except (httpx.HTTPError, zipfile.BadZipFile, OSError):
             return None, []
 
-    def analyze_pull_request(self, repo_slug, pr_number):
-        """Fetch PR diff & source files from GitHub and run REACH impact analysis."""
-        owner, repo = parse_repo_slug(repo_slug)
+    def analyze_pull_request(self, repo_slug, pr_number=None):
+        """Fetch PR diff & source files from GitHub (including forks) and run REACH impact analysis."""
+        if pr_number is None:
+            owner, repo, pr_number = parse_github_pr_url(repo_slug)
+        else:
+            owner, repo = parse_github_repo_url(repo_slug)
+
         if not isinstance(pr_number, int) or pr_number < 1:
             raise ValueError("Pull request number must be a positive integer.")
 
@@ -346,6 +586,39 @@ class GitHubClient:
         head_sha = validate_git_ref(pr_data["head"]["sha"])
         base_ref = pr_data["base"]["ref"]
         head_ref = pr_data["head"]["ref"]
+
+        head_repo_full = ((pr_data.get("head") or {}).get("repo") or {}).get("full_name")
+        is_fork = bool(head_repo_full and head_repo_full.lower() != f"{owner}/{repo}".lower())
+
+        # In live production runs, use an isolated --no-checkout clone fetching refs/pull/<pr>/head
+        # so fork PRs, deleted forks, and multi-file diffs resolve safely with zero code execution.
+        if self._owns_client:
+            pr_meta = {
+                "number": pr_data["number"],
+                "title": pr_data["title"],
+                "state": pr_data["state"],
+                "author": (pr_data.get("user") or {}).get("login", "unknown"),
+                "base_ref": base_ref,
+                "head_ref": head_ref,
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "html_url": pr_data.get("html_url", ""),
+                "is_fork": is_fork,
+            }
+            try:
+                return analyze_remote_pull_request(owner, repo, pr_meta)
+            except ValueError as error:
+                if "Unsupported repository language" in str(error):
+                    raise
+            except (PermissionError, FileNotFoundError):
+                raise
+            except RuntimeError:
+                # Fall back to GitHub REST snapshot fetch if remote git clone fails transiently.
+                pass
+
+        head_owner, head_repo = (
+            parse_repo_slug(head_repo_full) if is_fork else (owner, repo)
+        )
 
         pr_files_data = self._request(
             "GET",
@@ -370,16 +643,27 @@ class GitHubClient:
         ]
 
         head_sources, extra_warnings = self._fetch_sources_from_zip_archive(
-            owner, repo, head_sha, must_include=changed_py_paths
+            head_owner, head_repo, head_sha, must_include=changed_py_paths
         )
         if head_sources is None:
             repo_py_files, extra_warnings = self._list_repo_python_files(
-                owner, repo, head_sha, must_include=changed_py_paths
+                head_owner, head_repo, head_sha, must_include=changed_py_paths
             )
             head_sources = {
-                file_path: self._fetch_raw_file(owner, repo, file_path, head_sha)
+                file_path: self._fetch_raw_file(head_owner, head_repo, file_path, head_sha)
                 for file_path in repo_py_files
             }
+
+        if not head_sources and not changed_py_entries:
+            raise ValueError(
+                "Unsupported repository language: no Python (.py) files were found in this pull request. "
+                "REACH currently analyzes Python repositories."
+            )
+
+        if is_fork:
+            extra_warnings.append(
+                f"Analyzed pull request originates from fork '{head_owner}/{head_repo}'."
+            )
 
         repo_analyses = {}
         for file_path, source_code in head_sources.items():
@@ -420,7 +704,7 @@ class GitHubClient:
             new_code = ""
             if status != "deleted":
                 new_code = head_sources.get(file_path) or self._fetch_raw_file(
-                    owner, repo, file_path, head_sha
+                    head_owner, head_repo, file_path, head_sha
                 )
 
             classified = classify_file_functions(
