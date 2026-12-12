@@ -74,7 +74,7 @@ jobs:
         run: |
           docker run -d --name reach-ci -p 8000:8000 reach:ci
           trap "docker logs reach-ci; docker rm -f reach-ci" EXIT
-          python -c "
+          python - <<'EOF'
           import json, time, urllib.error, urllib.request
           for _ in range(20):
               try:
@@ -105,4 +105,4 @@ jobs:
           except urllib.error.HTTPError as exc:
               assert exc.code == 403, exc.code
           print('Docker runtime verification passed!')
-          "
+          EOF
