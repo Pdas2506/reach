@@ -267,25 +267,6 @@ def create_app(
     @app.get("/config", response_model=RuntimeConfigResponse, tags=["System"])
     def runtime_config():
         """Return safe deployment mode and capability flags for the frontend."""
-        demo_target = (
-            {
-                "kind": "local_demo",
-                "repo": DEMO_REPO_ALIAS,
-                "base_ref": "HEAD~1",
-                "target_ref": "HEAD",
-            }
-            if active_demo_repo is not None
-            else (
-                {
-                    "kind": "github_repo",
-                    "repo": "https://github.com/pallets/itsdangerous",
-                    "base_ref": "7f4dcf8~1",
-                    "target_ref": "7f4dcf8",
-                }
-                if is_public
-                else None
-            )
-        )
         return RuntimeConfigResponse(
             mode=active_mode,
             local_analysis_enabled=not is_public,
@@ -293,7 +274,7 @@ def create_app(
             max_repo_files=get_max_repo_python_files(),
             max_file_bytes=get_max_file_bytes(),
             rate_limit_per_minute=active_rate_limit,
-            demo_target=demo_target,
+            demo_target=None,
         )
 
     @app.get("/repositories", response_model=RepositoriesResponse, tags=["Repositories"])

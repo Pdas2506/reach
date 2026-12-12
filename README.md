@@ -13,7 +13,7 @@ REACH is a public-ready static code impact analysis platform for Python reposito
 - **Function, Class & Historical Deletion Support:** Identifies added, modified, and deleted functions (`def` / `async def`) and classes, including historical base-revision nodes for deleted code.
 - **Multi-File Dependency Graph:** Builds a NetworkX call & inheritance graph resolving same-file calls, absolute imports, relative imports, `src/` layouts, and `__init__.py` package re-exports (`static_call` vs. `heuristic_import`).
 - **Routes, Background Jobs & Static Test Reachability:** Detects FastAPI/Flask route decorators (`@app.get`, `@router.post`, `@app.route`), deduplicates background jobs (`@shared_task`, `@task`, `add_task()`, `delay()`, `apply_async()`, `enqueue()`), separates application symbols from runnable tests, and flags changed functions with no detected static test connection.
-- **Interactive Dashboard & Exportable Reports:** Dark-first React + Vite UI with zoom/pan/fit SVG graph, filterable symbols, dependency evidence, copyable PR comments, and sanitized Markdown downloads, plus an optional **Try Demo** button.
+- **Interactive Dashboard & Exportable Reports:** Dark-first React + Vite UI with zoom/pan/fit SVG graph, filterable symbols, dependency evidence, copyable PR comments, and sanitized Markdown downloads.
 
 ---
 
@@ -55,7 +55,6 @@ flowchart LR
    - Choose base and target branches or commit SHAs and click **Analyze Repository**.
 3. **Pull Request Analysis:**
    - Switch to **Pull Request Analysis**, paste a PR URL (for example `https://github.com/encode/httpx/pull/3442`), or browse open PRs and click **Analyze Pull Request**.
-4. **Try Demo:** Click **Try Demo** in the header at any time to run a genuine non-hardcoded analysis on the bundled read-only demo repository (`demo://reach-demo`) or reference Python target.
 
 > **Language Support:** REACH initially analyzes **Python (`.py`)** repositories only. Repositories containing zero Python files return a clear `422 Unsupported repository language` explanation; mixed-language repositories analyze Python files and note skipped non-Python diffs.
 
@@ -91,7 +90,7 @@ npm --prefix frontend run dev
 ```
 - Dashboard URL: `http://localhost:5173`
 
-### 4. Recreate the Local Demo Repository (Optional)
+### 4. Create a Sample Local Git Repository (Optional, Local Dev Only)
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.create_demo_repo
 ```
@@ -119,7 +118,6 @@ docker run -p 8000:8000 \
 |---|---|---|
 | `REACH_MODE` | `public` (`local` dev) | Hides local FS UI and blocks arbitrary host paths (`403`) |
 | `REACH_SERVE_STATIC` | `true` (Docker) | Serves built `frontend/dist` directly from FastAPI |
-| `REACH_PUBLIC_DEMO_REPO` | `/app/demo-repo` | Masked read-only demo target (`demo://reach-demo`) |
 | `REACH_RATE_LIMIT_PER_MINUTE` | `60` (`0` dev) | Per-IP sliding-window request rate limit (`429`) |
 | `REACH_TRUST_PROXY` | `false` | Honor `X-Forwarded-For` behind reverse proxy HTTPS termination |
 | `REACH_MAX_CONCURRENT_ANALYSES` | `4` | Max simultaneous remote analyses (`503` + `Retry-After`) |

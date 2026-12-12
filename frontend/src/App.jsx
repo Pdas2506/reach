@@ -26,10 +26,9 @@ const RESULT_TABS = [
 ];
 
 export default function App() {
-  const [mode, setMode] = useState("local");
+  const [mode, setMode] = useState("github-repo");
   const [deploymentMode, setDeploymentMode] = useState("local");
   const [localAnalysisEnabled, setLocalAnalysisEnabled] = useState(true);
-  const [demoTarget, setDemoTarget] = useState(null);
   const [backendStatus, setBackendStatus] = useState("checking");
   const [repositories, setRepositories] = useState([]);
   const [repoPath, setRepoPath] = useState("");
@@ -78,7 +77,6 @@ export default function App() {
         const isLocalEnabled = config?.local_analysis_enabled !== false;
         setDeploymentMode(serverMode);
         setLocalAnalysisEnabled(isLocalEnabled);
-        setDemoTarget(config?.demo_target || null);
 
         if (isLocalEnabled) {
           const repoData = await fetchRepositories();
@@ -90,7 +88,6 @@ export default function App() {
           }
         } else {
           setRepositories([]);
-          setMode("github-repo");
         }
       } catch {
         if (active) {
@@ -270,39 +267,6 @@ export default function App() {
     }
   };
 
-  const handleRunDemoAnalysis = async () => {
-    if (!localAnalysisEnabled) {
-      if (demoTarget?.kind === "local_demo") {
-        await runLocalAnalysis(demoTarget.repo, demoTarget.base_ref, demoTarget.target_ref);
-        return;
-      }
-      const demoRepoUrl =
-        demoTarget?.repo || "https://github.com/pallets/itsdangerous";
-      const demoBase = demoTarget?.base_ref || "7f4dcf8~1";
-      const demoTargetRef = demoTarget?.target_ref || "7f4dcf8";
-      setMode("github-repo");
-      setGithubRepoUrl(demoRepoUrl);
-      setGithubBaseRef(demoBase);
-      setGithubTargetRef(demoTargetRef);
-      await runGitHubRepoAnalysis(demoRepoUrl, demoBase, demoTargetRef);
-      return;
-    }
-
-    const demoRepo =
-      repositories.find((r) => r.toLowerCase().endsWith("reach-demo")) ||
-      repositories[0] ||
-      repoPath.trim();
-    if (!demoRepo) {
-      setError("No permitted demo repository is available to analyze.");
-      return;
-    }
-    setMode("local");
-    setRepoPath(demoRepo);
-    setBaseRef("HEAD~1");
-    setTargetRef("HEAD");
-    await runLocalAnalysis(demoRepo, "HEAD~1", "HEAD");
-  };
-
   const counts = report?.summary_counts || {
     changed_files: report?.changed_files?.length || 0,
     changed_functions:
@@ -353,17 +317,6 @@ export default function App() {
         </div>
 
         <div className="nav-actions">
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={handleRunDemoAnalysis}
-            disabled={
-              loading ||
-              (localAnalysisEnabled && repositories.length === 0 && !repoPath.trim())
-            }
-          >
-            {localAnalysisEnabled ? "Run Demo Analysis" : "Try Demo"}
-          </button>
           <div className={`status-pill status-${backendStatus}`}>
             <span className="status-dot" />
             Backend:{" "}
@@ -437,19 +390,8 @@ export default function App() {
           <section className="panel empty-panel">
             <h3>Ready to Analyze</h3>
             <p className="muted">
-              {localAnalysisEnabled ? (
-                <>
-                  Select a repository and revisions above—or click{" "}
-                  <strong>Run Demo Analysis</strong> to inspect real multi-file changes in{" "}
-                  <code>reach-demo</code>.
-                </>
-              ) : (
-                <>
-                  Paste any public Python GitHub repository URL or pull request URL above to run
-                  isolated static impact analysis—or click <strong>Try Demo</strong> to explore a
-                  live example.
-                </>
-              )}
+              Paste any public Python GitHub repository URL or pull request URL above to compare
+              branches, commit SHAs, or pull requests without installing anything locally.
             </p>
           </section>
         )}

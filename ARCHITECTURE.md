@@ -39,7 +39,7 @@ flowchart TD
 ```
 
 - **Public Multi-User Mode (`REACH_MODE=public`):**
-  - Default frontend experience shows **Repository Comparison** (GitHub repo URL + branches/commits) and **Pull Request Analysis** (GitHub PR URL or PR selector, supporting fork PRs), plus an optional secondary **Try Demo** button.
+  - Default frontend experience shows **Repository Comparison** (GitHub repo URL + branches/commits) and **Pull Request Analysis** (GitHub PR URL or PR selector, supporting fork PRs).
   - All local filesystem selectors and paths are hidden in the UI and blocked server-side (`HTTP 403`).
   - Every remote analysis clones into an isolated per-request `TemporaryDirectory` using `--no-checkout`, disabled hooks/filters/submodules/symlinks, blob size caps, directory size caps, analysis deadlines, and guaranteed `try/finally` cleanup—so concurrent users never share state or temporary files.
   - Single-container deployment (`REACH_SERVE_STATIC=true`) serves the built React bundle directly alongside FastAPI on `$PORT`.

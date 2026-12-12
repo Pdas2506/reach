@@ -17,7 +17,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000 \
     REACH_MODE=public \
     REACH_SERVE_STATIC=true \
-    REACH_PUBLIC_DEMO_REPO=/app/demo-repo \
     REACH_RATE_LIMIT_PER_MINUTE=60 \
     REACH_MAX_CONCURRENT_ANALYSES=4 \
     REACH_ANALYSIS_TIMEOUT_SECONDS=60 \
@@ -40,11 +39,9 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY reach/ ./reach/
-COPY scripts/ ./scripts/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-RUN python -m scripts.create_demo_repo --target /app/demo-repo \
-    && chown -R reach:reach /app
+RUN chown -R reach:reach /app
 
 USER reach
 

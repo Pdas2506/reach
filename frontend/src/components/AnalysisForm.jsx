@@ -57,15 +57,6 @@ export default function AnalysisForm({
         </div>
 
         <div className="segmented-control" role="group" aria-label="Analysis source mode">
-          {localAnalysisEnabled && (
-            <button
-              type="button"
-              className={`seg-btn ${mode === "local" ? "seg-active" : ""}`}
-              onClick={() => onModeChange("local")}
-            >
-              Local Git
-            </button>
-          )}
           <button
             type="button"
             className={`seg-btn ${mode === "github-repo" ? "seg-active" : ""}`}
@@ -78,8 +69,17 @@ export default function AnalysisForm({
             className={`seg-btn ${mode === "github" ? "seg-active" : ""}`}
             onClick={() => onModeChange("github")}
           >
-            {localAnalysisEnabled ? "GitHub PR" : "Pull Request Analysis"}
+            Pull Request Analysis
           </button>
+          {localAnalysisEnabled && (
+            <button
+              type="button"
+              className={`seg-btn ${mode === "local" ? "seg-active" : ""}`}
+              onClick={() => onModeChange("local")}
+            >
+              Local Git
+            </button>
+          )}
         </div>
       </div>
 
@@ -117,7 +117,7 @@ export default function AnalysisForm({
                 type="text"
                 value={repoPath}
                 onChange={(event) => onRepoPathChange(event.target.value)}
-                placeholder="e.g. ./reach-demo or /repos/python-service"
+                placeholder="e.g. /repos/python-service"
                 required
               />
             </div>

@@ -195,6 +195,13 @@ function mockApiResponses({ analyzeOk = true, publicMode = false } = {}) {
       });
     }
     if (url.endsWith("/github/analyze-repo")) {
+      if (!analyzeOk) {
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({ detail: "Git command failed: bad revision" }),
+        });
+      }
       return Promise.resolve({
         ok: true,
         json: async () => ({
@@ -274,17 +281,27 @@ describe("REACH Dashboard App", () => {
     vi.restoreAllMocks();
   });
 
-  it("supports one-click demo analysis and navigates all result tabs", async () => {
-    mockApiResponses({ analyzeOk: true });
+  it("defaults to GitHub Repository Comparison with no demo button and navigates all result tabs", async () => {
+    mockApiResponses({ analyzeOk: true, publicMode: true });
 
     render(<App />);
     expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(screen.getByLabelText("Repository Path")).toHaveValue("c:\\repos\\reach-demo");
-    });
+    // No demo controls and no local filesystem paths in public mode
+    expect(screen.queryByRole("button", { name: /demo/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Local Git" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Repository Path")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Run Demo Analysis" }));
+    const repoUrlInput = screen.getByLabelText("GitHub Repository URL");
+    fireEvent.change(repoUrlInput, {
+      target: { value: "https://github.com/pallets/itsdangerous" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load Branches" }));
+
+    expect(await screen.findByText("pallets/itsdangerous")).toBeInTheDocument();
+    expect(await screen.findByText("2 branch(es) loaded")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Repository" }));
 
     // Overview tab
     expect(await screen.findByText("/checkout")).toBeInTheDocument();
@@ -333,29 +350,29 @@ describe("REACH Dashboard App", () => {
     expect(screen.getByLabelText("Generated Markdown impact report")).toHaveTextContent("### REACH Static Impact Review");
   });
 
-  it("shows a clear error banner when /analyze fails", async () => {
-    mockApiResponses({ analyzeOk: false });
+  it("shows a clear error banner when repository analysis fails", async () => {
+    mockApiResponses({ analyzeOk: false, publicMode: true });
 
     render(<App />);
+    expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(screen.getByLabelText("Repository Path")).toHaveValue("c:\\repos\\reach-demo");
+    fireEvent.change(screen.getByLabelText("GitHub Repository URL"), {
+      target: { value: "https://github.com/pallets/itsdangerous" },
     });
-
-    fireEvent.click(screen.getByRole("button", { name: "Analyze Impact" }));
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Repository" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Git command failed: bad revision"
     );
   });
 
-  it("supports GitHub Pull Request mode to load and analyze PRs", async () => {
-    mockApiResponses({ analyzeOk: true });
+  it("supports Pull Request Analysis via PR browser and direct PR URL", async () => {
+    mockApiResponses({ analyzeOk: true, publicMode: true });
 
     render(<App />);
     expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "GitHub PR" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pull Request Analysis" }));
 
     const repoInput = screen.getByLabelText("GitHub Repository (owner/repo)");
     fireEvent.change(repoInput, { target: { value: "octocat/billing-app" } });
@@ -367,38 +384,30 @@ describe("REACH Dashboard App", () => {
 
     expect(await screen.findByText(/PR #7: Update tax rate/)).toBeInTheDocument();
     expect(screen.getByText("/checkout")).toBeInTheDocument();
-  });
 
-  it("hides local paths in public mode and supports repository URL comparison and PR URLs", async () => {
-    mockApiResponses({ publicMode: true });
-
-    render(<App />);
-    expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
-
-    // Local filesystem controls must be hidden in public mode
-    expect(screen.queryByRole("button", { name: "Local Git" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Repository Path")).not.toBeInTheDocument();
-
-    // Repository Comparison is default in public mode
-    const repoUrlInput = screen.getByLabelText("GitHub Repository URL");
-    fireEvent.change(repoUrlInput, {
-      target: { value: "https://github.com/pallets/itsdangerous" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Load Branches" }));
-
-    expect(await screen.findByText("pallets/itsdangerous")).toBeInTheDocument();
-    expect(await screen.findByText("2 branch(es) loaded")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Analyze Repository" }));
-    expect(await screen.findByText("/checkout")).toBeInTheDocument();
-
-    // Switch to Pull Request Analysis via full URL
-    fireEvent.click(screen.getByRole("button", { name: "Pull Request Analysis" }));
+    // Also test pasting a full PR URL directly
     fireEvent.change(screen.getByLabelText("GitHub Pull Request URL"), {
       target: { value: "https://github.com/encode/httpx/pull/3442" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Analyze Pull Request" }));
-
     expect(await screen.findByText(/PR #7: Update tax rate/)).toBeInTheDocument();
+  });
+
+  it("preserves optional Local Git analysis in local development mode", async () => {
+    mockApiResponses({ analyzeOk: true, publicMode: false });
+
+    render(<App />);
+    expect(await screen.findByText("Backend: Online")).toBeInTheDocument();
+
+    // Still defaults to Repository Comparison without forcing demo mode
+    expect(screen.getByLabelText("GitHub Repository URL")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Local Git" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Repository Path")).toHaveValue("c:\\repos\\reach-demo");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze Impact" }));
+    expect(await screen.findByText("/checkout")).toBeInTheDocument();
   });
 });
